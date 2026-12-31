@@ -47,7 +47,7 @@ import {
   BrowserHistoryView,
   BrowserSettingsView,
 } from '../components/BrowserExtras';
-import { LiveFrame } from '../components/LiveFrame';
+import { LiveFrame, type LiveCommand } from '../components/LiveFrame';
 import { useDeck } from '../context/DeckContext';
 import { apiFetch, readError, withToken } from '../lib/api';
 import { streamChat } from '../lib/aiStream';
@@ -144,6 +144,9 @@ export function GhostShellModule() {
   const [devToolsOpen, setDevToolsOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
+  // Commands delivered into the Live frame (find in page, autofill from the Vault).
+  const [liveCommand, setLiveCommand] = useState<LiveCommand | null>(null);
+  const [liveFindState, setLiveFindState] = useState<'idle' | 'found' | 'none'>('idle');
   const [newAcctOpen, setNewAcctOpen] = useState(false);
   const [quickAcctLabel, setQuickAcctLabel] = useState('');
   const [quickAcctGroup, setQuickAcctGroup] = useState<'Gmail' | 'Social' | 'Finance' | 'Work' | 'Disposable'>('Gmail');
@@ -1413,12 +1416,28 @@ export function GhostShellModule() {
                     <Search className="w-3.5 h-3.5 text-[#22D3EE] shrink-0" />
                     <input
                       value={findQuery}
-                      onChange={(e) => setFindQuery(e.target.value)}
-                      placeholder="Find in Reader / Notes text..."
+                      onChange={(e) => {
+                        setFindQuery(e.target.value);
+                        if (paneMode === 'live') {
+                          const text = e.target.value.trim();
+                          if (!text) {
+                            setLiveFindState('idle');
+                            return;
+                          }
+                          setLiveFindState('idle');
+                          window.setTimeout(() => {
+                            if (text) setLiveCommand({ id: Date.now(), cmd: 'find', text });
+                          }, 350);
+                        }
+                      }}
+                      placeholder={paneMode === 'live' ? 'Find in the live page (highlights the first match; search again for the next)...' : 'Find in Reader / Notes text...'}
                       className="flex-1 bg-[#06080B] border border-[#1E2736] rounded px-2.5 py-1 text-xs text-white outline-none focus:border-[#22D3EE]"
                       autoFocus
                     />
-                    {findQuery.trim() && (
+                    {findQuery.trim() && paneMode === 'live' && (
+                      <span className="font-mono text-[11px] text-[#8B9BB0] tabular-nums">{liveFindState === 'found' ? 'match highlighted' : liveFindState === 'none' ? 'no match' : 'searching…'}</span>
+                    )}
+                    {findQuery.trim() && paneMode !== 'live' && (
                       <span className="font-mono text-[11px] text-[#8B9BB0] tabular-nums">
                         {((activeLoadedPage?.text || activeTab.notes || '').toLowerCase().split(findQuery.trim().toLowerCase()).length - 1)} match(es)
                       </span>
@@ -1456,6 +1475,11 @@ export function GhostShellModule() {
                         </div>
                         <LiveFrame
                           key={`live-${activeTab.id}-${frameReloadKey}-${activeTab.containerId}-${activeTab.userAgent}-${activeTab.adShield}`}
+                          command={liveCommand}
+                          onCommandResult={(r) => {
+                            if (r.cmd === 'find') setLiveFindState(r.found ? 'found' : 'none');
+                            if (r.cmd === 'autofill') notify(r.message || (r.ok ? 'Filled' : 'Could not fill the login'), r.ok ? 'success' : 'error');
+                          }}
                           src={activeLiveSrc}
                           title={activeTab.title}
                           zoomClass={activeZoomClass}
@@ -2255,6 +2279,26 @@ export function GhostShellModule() {
                             Copy Pass
                           </button>
                         </div>
+                        {paneMode === 'live' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              // Password managers only fill the site a login was saved for; ask before crossing domains.
+                              let allowed = true;
+                              try {
+                                const saved = login.url ? new URL(login.url).hostname.replace(/^www\./, '') : '';
+                                const here = activeTab?.url ? new URL(activeTab.url).hostname.replace(/^www\./, '') : '';
+                                if (saved && here && saved !== here && !here.endsWith('.' + saved)) allowed = window.confirm(`This login was saved for ${saved}, but the page is ${here}. Fill it anyway?`);
+                              } catch {
+                                /* keep allowed */
+                              }
+                              if (allowed) setLiveCommand({ id: Date.now(), cmd: 'autofill', user: login.username, pass: login.password });
+                            }}
+                            className="w-full py-1 text-[11px] bg-[#22D3EE] hover:bg-[#38BDF8] text-[#06080B] font-medium rounded"
+                          >
+                            Fill into page
+                          </button>
+                        )}
                       </div>
                     ))}
 

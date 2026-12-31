@@ -687,6 +687,70 @@ export const LIVE_SHIM_SOURCE = String.raw`
     window.addEventListener('load', function () { reportTitle(); notify({ type: 'loaded', url: currentUrl }); });
   } catch (e) { /* ignore */ }
 
+  // ---- commands from the GhostShell parent (find in page, fill a saved login) ----
+  // Only the embedding parent may talk to us; the page itself can only see what the user explicitly sends.
+  function setValue(el, value) {
+    var proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, value); else el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function visible(el) {
+    if (!el || el.disabled) return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function autofill(user, pass) {
+    var inputs = Array.prototype.slice.call(document.querySelectorAll('input, textarea'));
+    var pw = null;
+    for (var i = 0; i < inputs.length; i++) {
+      var el = inputs[i];
+      var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+      if (el.type === 'password' || ac === 'current-password') { if (visible(el)) { pw = el; break; } }
+    }
+    if (!pw) return { ok: false, message: 'No password field found on this page' };
+    var filledUser = false;
+    if (user) {
+      var idx = inputs.indexOf(pw);
+      for (var j = idx - 1; j >= 0 && j >= idx - 6; j--) {
+        var cand = inputs[j];
+        if (cand.type === 'password' || cand.type === 'hidden' || !visible(cand)) continue;
+        var cac = (cand.getAttribute('autocomplete') || '').toLowerCase();
+        var name = ((cand.getAttribute('name') || '') + ' ' + (cand.getAttribute('id') || '') + ' ' + cac).toLowerCase();
+        if (cand.type === 'text' || cand.type === 'email' || cand.type === 'tel' || cac === 'username' || /user|login|email|account/.test(name)) {
+          setValue(cand, user);
+          filledUser = true;
+          break;
+        }
+      }
+      if (!filledUser) {
+        for (var k = idx - 1; k >= 0 && k >= idx - 6; k--) {
+          var any = inputs[k];
+          if (any.type !== 'password' && any.type !== 'hidden' && visible(any)) { setValue(any, user); filledUser = true; break; }
+        }
+      }
+    }
+    setValue(pw, pass || '');
+    try { pw.focus(); } catch (e) { /* ignore */ }
+    return { ok: true, message: filledUser ? 'Username and password filled' : 'Password filled' };
+  }
+  window.addEventListener('message', function (e) {
+    try {
+      if (e.source !== window.parent) return;
+      var d = e.data;
+      if (!d || typeof d !== 'object' || d.source !== 'ghostshell-cmd') return;
+      var reply = function (r) { try { parent.postMessage(Object.assign({ source: 'ghostshell-live', type: 'cmd-result', id: d.id, cmd: d.cmd }, r), '*'); } catch (err) { /* ignore */ } };
+      if (d.cmd === 'find') {
+        var found = false;
+        try { found = d.text ? window.find(String(d.text).slice(0, 500), false, false, true, false, true, false) : false; } catch (err) { found = false; }
+        reply({ ok: true, found: found });
+      } else if (d.cmd === 'autofill') {
+        reply(autofill(String(d.user || '').slice(0, 500), String(d.pass || '').slice(0, 500)));
+      }
+    } catch (err) { /* ignore */ }
+  });
+
   notify({ type: 'ready', url: currentUrl, title: document.title || '' });
 })();
 `;

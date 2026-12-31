@@ -13,9 +13,28 @@ export interface LiveFrameProps {
   onLite: () => void;
   onConsole?: (entry: { level: string; text: string; url: string; line: number }) => void;
   realUrl: string;
+  /** Command to send into the page (find in page, fill a saved login). Change `id` to re-send. */
+  command?: LiveCommand | null;
+  onCommandResult?: (result: LiveCommandResult) => void;
 }
 
-type LiveMessage = { source: 'ghostshell-live'; type: string; url?: unknown; title?: unknown; level?: unknown; text?: unknown; line?: unknown };
+export interface LiveCommand {
+  id: number;
+  cmd: 'find' | 'autofill';
+  text?: string;
+  user?: string;
+  pass?: string;
+}
+
+export interface LiveCommandResult {
+  id: number;
+  cmd: string;
+  ok: boolean;
+  found?: boolean;
+  message?: string;
+}
+
+type LiveMessage = { source: 'ghostshell-live'; type: string; url?: unknown; title?: unknown; level?: unknown; text?: unknown; line?: unknown; id?: unknown; cmd?: unknown; found?: unknown; message?: unknown; ok?: unknown };
 
 const BREAKOUT_TIMEOUT_MS = 6000;
 
@@ -24,14 +43,15 @@ const BREAKOUT_TIMEOUT_MS = 6000;
  * allow-same-origin) so remote sites can never touch the Cyberdeck app origin;
  * the injected shim reports navigation, titles and pop-out requests via postMessage.
  */
-export function LiveFrame({ src, title, zoomClass, loading, onNav, onOpen, onReady, onLite, onConsole, realUrl }: LiveFrameProps) {
+export function LiveFrame({ src, title, zoomClass, loading, onNav, onOpen, onReady, onLite, onConsole, realUrl, command, onCommandResult }: LiveFrameProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [mountedSrc] = useState(src);
   const [sawMessage, setSawMessage] = useState(false);
   const [breakout, setBreakout] = useState(false);
   const [frameError, setFrameError] = useState('');
-  const callbacks = useRef({ onNav, onOpen, onReady, onConsole });
-  callbacks.current = { onNav, onOpen, onReady, onConsole };
+  const callbacks = useRef({ onNav, onOpen, onReady, onConsole, onCommandResult });
+  callbacks.current = { onNav, onOpen, onReady, onConsole, onCommandResult };
+  const sentCommands = useRef(new Set<number>());
   const gotMessage = useRef(false);
 
   useEffect(() => {
@@ -70,6 +90,15 @@ export function LiveFrame({ src, title, zoomClass, loading, onNav, onOpen, onRea
         case 'notice':
           setFrameError('notice');
           break;
+        case 'cmd-result':
+          callbacks.current.onCommandResult?.({
+            id: Number(data.id) || 0,
+            cmd: String(data.cmd || ''),
+            ok: data.ok === true,
+            found: data.found === true,
+            message: typeof data.message === 'string' ? data.message.slice(0, 300) : undefined,
+          });
+          break;
         case 'console':
           callbacks.current.onConsole?.({
             level: String(data.level || 'info'),
@@ -89,6 +118,15 @@ export function LiveFrame({ src, title, zoomClass, loading, onNav, onOpen, onRea
     };
     // Only re-run when the frame is remounted (key) or its src changes via a full remount.
   }, [mountedSrc]);
+
+  // Deliver each command exactly once to the current frame document.
+  useEffect(() => {
+    if (!command || sentCommands.current.has(command.id)) return;
+    const win = frameRef.current?.contentWindow;
+    if (!win) return;
+    sentCommands.current.add(command.id);
+    win.postMessage({ source: 'ghostshell-cmd', ...command }, '*');
+  }, [command]);
 
   return (
     <div className="relative w-full h-full flex flex-col bg-[#080B10]">
