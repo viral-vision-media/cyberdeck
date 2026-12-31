@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { Loader2 } from 'lucide-react';
 import { DeckProvider, useDeck } from './context/DeckContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ShellLayout } from './components/ShellLayout';
 import { PanicCalculator } from './components/PanicCalculator';
 
@@ -67,15 +68,19 @@ function CyberdeckWorkspace() {
 
   return (
     <ShellLayout>
-      <Suspense fallback={<ModuleFallback />}>{renderActiveModule()}</Suspense>
+      <ErrorBoundary resetKey={activeModule}>
+        <Suspense fallback={<ModuleFallback />}>{renderActiveModule()}</Suspense>
+      </ErrorBoundary>
     </ShellLayout>
   );
 }
 
 export default function App() {
   return (
-    <DeckProvider>
-      <CyberdeckWorkspace />
-    </DeckProvider>
+    <ErrorBoundary>
+      <DeckProvider>
+        <CyberdeckWorkspace />
+      </DeckProvider>
+    </ErrorBoundary>
   );
 }

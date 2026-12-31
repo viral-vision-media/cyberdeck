@@ -344,7 +344,7 @@ export class MissionEngine {
     }, 200);
   }
 
-  private flushToDisk(): void {
+  public flushToDisk(): void {
     try {
       fs.mkdirSync(this.deps.dataDir, { recursive: true });
       const payload = JSON.stringify({ version: 2, savedAt: Date.now(), missions: Array.from(this.missions.values()) }, null, 2);

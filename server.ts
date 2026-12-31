@@ -1,34 +1,65 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, RequestHandler, Response } from 'express';
+import compression from 'compression';
 import path from 'path';
+import os from 'os';
+import http from 'http';
 import dns from 'dns/promises';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
 import * as cheerio from 'cheerio';
 import { MissionEngine } from './server/missionEngine.js';
+import { mountLiveProxy } from './server/liveProxy.js';
+import { initUpstream, closeUpstream, normalizeDohProvider, routingStatus } from './server/upstream.js';
+import { AI_MODEL, AI_THINKING_LEVEL, aiConfig, aiModelList, describeAiError, getGeminiClient, withTimeout } from './server/aiClient.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
-
-// Shared server-side Gemini client (API key stays strictly on the server)
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-}
+// Bind to localhost by default: the API (AI key, proxy, missions) must not be exposed to a LAN silently.
+// Set HOST=0.0.0.0 to share on a network — and set CYBERDECK_TOKEN so only holders of the token can use it.
+const HOST = (process.env.HOST || '127.0.0.1').trim();
+const ACCESS_TOKEN = (process.env.CYBERDECK_TOKEN || '').trim();
+// Mission data lives outside the build output so `npm run build` / `npm run clean` never delete it.
+const DATA_DIR = (process.env.CYBERDECK_DATA_DIR || path.join(os.homedir(), '.cyberdeck', 'server')).trim();
 
 // Strict hostname validation (prevents command/URL injection)
 const DOMAIN_REGEX = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
 const ALLOWED_DNS_TYPES = new Set(['A', 'AAAA', 'MX', 'TXT', 'NS', 'CNAME', 'CAA']);
+
+const BROWSER_UA_MAP: Record<string, string> = {
+  'Android Mobile':
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+  'iOS Safari':
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+  'Linux Desktop':
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  'Windows Desktop':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+};
+
+const AD_HOST_SNIPPETS = [
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'google-analytics.com',
+  'googletagmanager.com',
+  'taboola.com',
+  'outbrain.com',
+  'hotjar.com',
+  'adservice.google.',
+  'connect.facebook.net',
+  'criteo.com',
+  'scorecardresearch.com',
+];
+
+const isBlockedAdUrl = (rawHref: string): boolean => {
+  const lower = rawHref.toLowerCase();
+  return AD_HOST_SNIPPETS.some((snippet) => lower.includes(snippet));
+};
+
 
 // Block loopback, private, link-local, multicast, and reserved IP ranges (SSRF protection)
 function isPrivateOrReservedIp(ip: string): boolean {
@@ -65,7 +96,7 @@ function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
-async function assertPublicUrl(rawUrl: string): Promise<URL> {
+async function assertPublicUrl(rawUrl: string, opts: { skipResolve?: boolean } = {}): Promise<URL> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -96,6 +127,8 @@ async function assertPublicUrl(rawUrl: string): Promise<URL> {
     throw new Error('Hostname must be a valid public domain name.');
   }
 
+  // Proxy-routed requests (Tor / WARP) are resolved by the proxy, not locally.
+  if (opts.skipResolve) return parsed;
   const resolved = await dns.lookup(bareHost, { all: true });
   if (!resolved.length) {
     throw new Error('Domain did not resolve to any IP address.');
@@ -122,17 +155,147 @@ const COPILOT_SYSTEM_INSTRUCTIONS: Record<string, string> = {
 };
 
 async function startServer() {
+  initUpstream({ ...process.env, DOH_PROVIDER: normalizeDohProvider(process.env.DOH_PROVIDER) || undefined });
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', false);
+  const httpServer = http.createServer(app);
+
+  // Express 4 does not forward rejected promises from async handlers to the error
+  // middleware; one bad request would crash the process. Wrap every async handler.
+  const asyncSafe = (handler: unknown) => {
+    if (typeof handler !== 'function') return handler;
+    const fn = handler as (req: Request, res: Response, next: NextFunction) => unknown;
+    if (fn.constructor.name !== 'AsyncFunction') return handler;
+    return (req: Request, res: Response, next: NextFunction) => {
+      Promise.resolve(fn(req, res, next)).catch(next);
+    };
+  };
+  for (const method of ['get', 'post', 'put', 'patch', 'delete', 'all'] as const) {
+    const original = app[method].bind(app);
+    (app as unknown as Record<string, unknown>)[method] = (route: string, ...handlers: unknown[]) =>
+      original(route, ...(handlers.map(asyncSafe) as unknown as RequestHandler[]));
+  }
+
+  // Security headers for the app shell (proxied pages set their own CSP).
+  const APP_CSP = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
+    "connect-src 'self' ws: wss:",
+    "worker-src 'self' blob:",
+    "frame-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'self'",
+  ].join('; ');
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api/browser/')) {
+      next();
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self), payment=(), usb=()');
+    if (!req.path.startsWith('/api/')) res.setHeader('Content-Security-Policy', APP_CSP);
+    next();
+  });
+  app.use(compression({ threshold: 1024 }));
+
+  // Optional access token (required whenever the server is reachable beyond localhost).
+  const isAuthorized = (req: Request): boolean => {
+    if (!ACCESS_TOKEN) return true;
+    const header = req.headers.authorization || '';
+    const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+    return bearer === ACCESS_TOKEN || queryToken === ACCESS_TOKEN;
+  };
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    if (!isAuthorized(req)) {
+      res.status(401).json({ error: 'Unauthorized: this Cyberdeck server requires an access token.' });
+      return;
+    }
+    next();
+  });
+
+  // In-memory rate limits per client (protects the AI key quota and the proxy).
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  const RATE_LIMITS = { ai: Number(process.env.CYBERDECK_RATE_AI) || 60, browser: Number(process.env.CYBERDECK_RATE_BROWSER) || 2400, api: Number(process.env.CYBERDECK_RATE_API) || 240 };
+  const rateLimit = (windowMs: number) => (req: Request, res: Response, next: NextFunction) => {
+    // req.path is relative to the mount point inside app.use('/api', …); use the original URL.
+    const fullPath = req.originalUrl || req.originalUrl || req.url;
+    const category = fullPath.startsWith('/api/ai/') ? 'ai' : fullPath.startsWith('/api/browser/') ? 'browser' : 'api';
+    const key = `${req.ip}|${category}`;
+    const limit = RATE_LIMITS[category];
+    const now = Date.now();
+    let bucket = buckets.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      buckets.set(key, bucket);
+      if (buckets.size > 5000) {
+        for (const [k, v] of buckets) if (v.resetAt <= now) buckets.delete(k);
+      }
+    }
+    bucket.count += 1;
+    if (bucket.count > limit) {
+      res.setHeader('Retry-After', String(Math.ceil((bucket.resetAt - now) / 1000)));
+      res.status(429).json({ error: 'Too many requests. Slow down for a moment.' });
+      return;
+    }
+    next();
+  };
+  app.use('/api', rateLimit(60_000));
+
+  // Live proxy registers its own JSON parsers (the fetch tunnel accepts larger bodies).
+  const liveProxy = mountLiveProxy(httpServer ? app : app, httpServer, {
+    assertPublicUrl,
+    uaMap: BROWSER_UA_MAP,
+    isBlockedAdUrl,
+    authorize: isAuthorized,
+  });
+  app.delete('/api/browser/container/:id/cookies', (req: Request, res: Response) => {
+    res.json({ ok: true, cleared: liveProxy.clearContainer(String(req.params.id || '')) });
+  });
+  app.get('/api/browser/live-info', (_req: Request, res: Response) => {
+    res.json({ ok: true, routing: routingStatus(), ai: aiConfig() });
+  });
+
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'cyberdeck', aiConfigured: Boolean(getGeminiClient()) });
+    res.json({
+      ok: true,
+      service: 'cyberdeck',
+      version: process.env.npm_package_version || '1.0.0',
+      aiConfigured: Boolean(getGeminiClient()),
+      model: AI_MODEL,
+      authRequired: Boolean(ACCESS_TOKEN),
+      routing: routingStatus(),
+    });
+  });
+
+  app.get('/api/ai/status', async (_req: Request, res: Response) => {
+    const config = aiConfig();
+    if (!config.configured) {
+      res.json({ ...config, keyValid: null, models: [], error: null });
+      return;
+    }
+    const models = await withTimeout(aiModelList(), 12_000, 'model list');
+    res.json({ ...config, keyValid: models.ok, models: models.models, error: models.error ?? null });
   });
 
   const missionEngine = new MissionEngine({
     getGeminiClient,
     assertPublicUrl,
-    dataDir: path.join(__dirname, '.cyberdeck'),
+    dataDir: DATA_DIR,
   });
 
   // Real server-side Gemini Co-Pilot via Interactions API
@@ -163,10 +326,10 @@ async function startServer() {
 
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODEL,
         input: composedInput,
         system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: AI_THINKING_LEVEL },
         store: false,
       });
 
@@ -229,10 +392,10 @@ async function startServer() {
       cleanTasks.map(async (task: CleanParallelTask) => {
         const t0 = Date.now();
         const interaction = await ai.interactions.create({
-          model: 'gemini-helium',
+          model: AI_MODEL,
           input: task.prompt,
           system_instruction: COPILOT_SYSTEM_INSTRUCTIONS[task.mode],
-          generation_config: { thinking_level: 'low' },
+          generation_config: { thinking_level: AI_THINKING_LEVEL },
           store: false,
         });
         const text = interaction.output_text?.trim();
@@ -288,7 +451,7 @@ async function startServer() {
 
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODEL,
         input: `Extract every distinct person, company, or contact lead found in the text below. Never invent emails, phone numbers, or URLs not present in the source—leave missing fields as empty strings.\n\nSource text:\n${rawText}`,
         system_instruction:
           'You are a precise data extraction engine. Return only structured lead records found strictly in the provided text.',
@@ -841,7 +1004,7 @@ async function startServer() {
 
     const packed = rawSources
       .map((s, i) => {
-        const obj = s as { title?: string; url?: string; text?: string };
+        const obj = (s ?? {}) as { title?: string; url?: string; text?: string };
         return `### Source ${i + 1}: ${String(obj.title || 'Untitled').slice(0, 120)} (${String(obj.url || '')})\n${String(obj.text || '').replace(/\s+/g, ' ').slice(0, 3200)}`;
       })
       .join('\n\n');
@@ -855,7 +1018,7 @@ async function startServer() {
 
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODEL,
         input: `Extraction request: ${instruction}\n\nSources:\n${packed}`,
         system_instruction: `You are a precision data extractor inside Cyberdeck. Extract ONLY facts grounded in the supplied sources. Never invent missing fields (mark as "N/A"). ${formatHint}`,
         store: false,
@@ -908,11 +1071,11 @@ ${formattedSources}`;
 
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODEL,
         input: prompt,
         system_instruction:
           'You are a careful research analyst inside Cyberdeck. Rely strictly on the provided sources, cite them by [Source N], flag missing info honestly, and never fabricate facts or URLs.',
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: AI_THINKING_LEVEL },
         store: false,
       });
 
@@ -929,37 +1092,7 @@ ${formattedSources}`;
     }
   });
 
-  // --- Visual Browser Proxy (renders real HTML/CSS/images safely inside a sandboxed iframe) ---
-  const BROWSER_UA_MAP: Record<string, string> = {
-    'Android Mobile':
-      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
-    'iOS Safari':
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-    'Linux Desktop':
-      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-    'Windows Desktop':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-  };
-
-  const AD_HOST_SNIPPETS = [
-    'doubleclick.net',
-    'googlesyndication.com',
-    'googleadservices.com',
-    'google-analytics.com',
-    'googletagmanager.com',
-    'taboola.com',
-    'outbrain.com',
-    'hotjar.com',
-    'adservice.google.',
-    'connect.facebook.net',
-    'criteo.com',
-    'scorecardresearch.com',
-  ];
-
-  const isBlockedAdUrl = (rawHref: string): boolean => {
-    const lower = rawHref.toLowerCase();
-    return AD_HOST_SNIPPETS.some((snippet) => lower.includes(snippet));
-  };
+  // (BROWSER_UA_MAP, AD_HOST_SNIPPETS and isBlockedAdUrl are defined at module scope above.)
 
   const escapeHtml = (value: string): string =>
     value
@@ -2119,7 +2252,7 @@ ${formattedSources}`;
 
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODEL,
         input: `Active container: ${activeContainer}\nAvailable containers: ${containerListText}\nOpen tabs:\n${tabsText || '(none)'}\n\nUser task:\n${goal}`,
         system_instruction: [
           'You are the Cyberdeck Browser Agent inside a local web workspace.',
@@ -2295,7 +2428,7 @@ ${formattedSources}`;
 
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODEL,
         input: topic,
         system_instruction: `${instructions[tool]} Never sound robotic or spammy. Do not include placeholder brackets unless clearly marked for user personalization.`,
         store: false,
@@ -2415,11 +2548,30 @@ ${formattedSources}`;
   });
 
   // --- Real Live Public Trending Feeds (HN, GitHub, Reddit) ---
+  const trendingCache = new Map<string, { body: unknown; expiresAt: number }>();
   app.get('/api/research/trending', async (req: Request, res: Response) => {
     const source = typeof req.query.source === 'string' ? req.query.source.toLowerCase() : 'hn';
     const sub = typeof req.query.topic === 'string' && /^[a-zA-Z0-9_]{2,32}$/.test(req.query.topic)
       ? req.query.topic
       : 'technology';
+    const trendKey = `${source}:${sub}`;
+    const trendCached = trendingCache.get(trendKey);
+    if (trendCached && trendCached.expiresAt > Date.now()) {
+      res.setHeader('X-Cyberdeck-Cache', 'HIT');
+      res.json(trendCached.body);
+      return;
+    }
+    const trendJson = res.json.bind(res);
+    res.json = (body?: unknown): Response => {
+      if (res.statusCode === 200 && body) {
+        trendingCache.set(trendKey, { body, expiresAt: Date.now() + 60_000 });
+        if (trendingCache.size > 50) {
+          const oldest = trendingCache.keys().next().value;
+          if (oldest) trendingCache.delete(oldest);
+        }
+      }
+      return trendJson(body as never);
+    };
 
     const fetchWithTimeout = async (target: string, headers?: Record<string, string>) => {
       const controller = new AbortController();
@@ -2826,25 +2978,67 @@ ${formattedSources}`;
     }
   });
 
+  // Errors from any handler land here (including rejected async handlers).
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    const message = err instanceof Error ? err.message : 'Unexpected server error.';
+    const info = describeAiError(err);
+    console.error('[server] request failed:', message);
+    res.status(info.status >= 400 && info.status < 600 ? info.status === 404 ? 502 : info.status : 500).json({ error: message });
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: { server: httpServer } },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname);
-    app.use(express.static(distDir));
+    // Never serve the server bundle itself; everything else in dist/ is public build output.
+    app.use((req: Request, res: Response, next: NextFunction) => (/^\/server\.mjs$/.test(req.path) ? res.status(404).end() : next()));
+    app.use(express.static(distDir, { index: 'index.html', maxAge: '1h', setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Cyberdeck server listening on http://localhost:${PORT}`);
+  const isLoopback = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
+  httpServer.listen(PORT, HOST, () => {
+    const shown = HOST === '0.0.0.0' ? 'localhost' : HOST;
+    console.log(`Cyberdeck ${process.env.npm_package_version || '1.0.0'} listening on http://${shown}:${PORT} (bound ${HOST})`);
+    console.log(`  AI: ${getGeminiClient() ? `configured (${AI_MODEL})` : 'not configured — set GEMINI_API_KEY to enable Neural Co-Pilot and missions'}`);
+    console.log(`  Routing: Tor ${routingStatus().tor ? 'configured' : 'not configured'}, WARP ${routingStatus().warp ? 'configured' : 'not configured'}, HTTP/2 upstream on`);
+    console.log(`  Data: ${DATA_DIR}`);
+    if (!isLoopback && !ACCESS_TOKEN) {
+      console.warn('  WARNING: reachable from the network without an access token. Set CYBERDECK_TOKEN to protect the AI key and proxy.');
+    }
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[server] ${signal} received — flushing missions and closing…`);
+    missionEngine.flushToDisk();
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 4000).unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] unhandled rejection (kept running):', reason instanceof Error ? reason.stack || reason.message : String(reason));
+});
+process.on('uncaughtException', (err) => {
+  console.error('[server] uncaught exception (kept running):', err.stack || err.message);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start Cyberdeck server:', err);

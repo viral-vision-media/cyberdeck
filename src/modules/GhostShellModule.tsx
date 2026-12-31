@@ -1,6 +1,8 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Zap,
+  Cookie,
   ArrowRight,
   Bookmark,
   BookOpen,
@@ -45,7 +47,9 @@ import {
   BrowserHistoryView,
   BrowserSettingsView,
 } from '../components/BrowserExtras';
+import { LiveFrame } from '../components/LiveFrame';
 import { useDeck } from '../context/DeckContext';
+import { apiFetch, withToken } from '../lib/api';
 import { generateTotp } from '../lib/crypto';
 import { getEngineBridge, getSearchUrl } from '../lib/engineBridge';
 import { checkUrlSafety, sanitizeHttpUrl } from '../lib/safety';
@@ -100,6 +104,7 @@ export function GhostShellModule() {
     recordHistory,
     downloads,
     extensions,
+    sitePermissions,
     browserSettings,
     updateBrowserSettings,
     bookmarks,
@@ -120,7 +125,9 @@ export function GhostShellModule() {
   } = useDeck();
 
   const [subView, setSubView] = useState<'browser' | 'history' | 'downloads' | 'extensions' | 'settings' | 'containers' | 'bookmarks' | 'shield'>('browser');
-  const [paneMode, setPaneMode] = useState<'visual' | 'direct' | 'speeddial' | 'reader' | 'links' | 'social' | 'notes'>('visual');
+  const [paneMode, setPaneMode] = useState<'live' | 'visual' | 'direct' | 'speeddial' | 'reader' | 'links' | 'social' | 'notes'>('live');
+  const [liveInfo, setLiveInfo] = useState<{ tor: boolean; warp: boolean } | null>(null);
+  const [pageConsole, setPageConsole] = useState<Array<{ level: string; text: string; url: string; line: number }>>([]);
   const [readerScale, setReaderScale] = useState<'sm' | 'md' | 'lg'>('md');
   const [urlDraft, setUrlDraft] = useState('');
   const [homeSearch, setHomeSearch] = useState('');
@@ -149,6 +156,52 @@ export function GhostShellModule() {
     const timer = window.setTimeout(() => setFrameLoading(false), 5000);
     return () => window.clearTimeout(timer);
   }, [frameLoading, frameReloadKey, activeTabId]);
+
+  // Server routing status (honest labels: Tor / WARP only work when the operator configured a proxy)
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch('/api/browser/live-info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d?.routing) setLiveInfo({ tor: Boolean(d.routing.tor), warp: Boolean(d.routing.warp) });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Push enabled userscript / CSS rules to the proxy so they are injected into Live pages of the scoped containers
+  useEffect(() => {
+    const byContainer = new Map<string, Array<{ id: string; name: string; matchPattern: string; kind: 'css' | 'userscript'; code: string }>>();
+    for (const ext of extensions) {
+      if (!ext.enabled || !ext.code.trim()) continue;
+      const targets = ext.containerScope === 'ALL' ? containers.map((c) => c.id) : [ext.containerScope];
+      for (const target of targets) {
+        const list = byContainer.get(target) ?? [];
+        list.push({ id: ext.id, name: ext.name, matchPattern: ext.matchPattern || '*', kind: ext.kind === 'userscript' ? 'userscript' : 'css', code: ext.code });
+        byContainer.set(target, list);
+      }
+    }
+    for (const [containerId, list] of byContainer) {
+      const safe = containerId.replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
+      apiFetch('/api/browser/live/rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ container: safe, rules: list }),
+      }).catch(() => undefined);
+    }
+  }, [extensions, containers]);
+
+  // "Reload" from the breakout overlay re-navigates the Live frame
+  useEffect(() => {
+    const onReload = () => {
+      setFrameLoading(true);
+      setFrameReloadKey((k) => k + 1);
+    };
+    window.addEventListener('ghostshell:reload-live', onReload);
+    return () => window.removeEventListener('ghostshell:reload-live', onReload);
+  }, []);
 
   // Browser keyboard shortcuts inside GhostShell: Ctrl+Shift+T reopen tab, Ctrl+F find in page, F12 DevTools
   useEffect(() => {
@@ -237,6 +290,19 @@ export function GhostShellModule() {
     const pool = visibleTabs.length > 1 ? visibleTabs : tabs;
     return pool.find((t) => t.id !== activeTab?.id) ?? null;
   }, [activeTab?.id, splitEnabled, tabs, visibleTabs]);
+
+  // Live mode source URL (captured once per mount by LiveFrame; bump frameReloadKey to re-navigate)
+  const activeLiveSrc = useMemo(() => {
+    if (!activeTab) return null;
+    const safe = sanitizeHttpUrl(activeTab.url);
+    if (!safe) return null;
+    const container = encodeURIComponent(activeTab.containerId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'default');
+    const routing = encodeURIComponent(activeTab.routing);
+    return withToken(
+      `/api/browser/live/page?url=${encodeURIComponent(safe)}&ua=${encodeURIComponent(activeTab.userAgent)}&adShield=${activeTab.adShield ? '1' : '0'}&c=${container}&r=${routing}`
+    );
+  }, [activeTab?.id, activeTab?.url, activeTab?.userAgent, activeTab?.adShield, activeTab?.containerId, activeTab?.routing]);
+
 
   const targetProfileId = activeProfileFilter !== 'ALL' ? activeProfileFilter : activeTab?.containerId ?? containers[0]?.id ?? 'G1';
 
@@ -435,12 +501,13 @@ export function GhostShellModule() {
     setUrlDraft('');
     setHomeSearch('');
     setFrameLoading(true);
+    setPageConsole([]);
     setFrameReloadKey((k) => k + 1);
 
     if (openInReader) {
       fetchTabPage(target.id, clean, true);
     } else if (paneMode === 'speeddial' || paneMode === 'links' || paneMode === 'notes' || paneMode === 'reader') {
-      setPaneMode('visual');
+      setPaneMode('live');
     }
   };
 
@@ -589,6 +656,26 @@ export function GhostShellModule() {
   };
 
   const safeHref = activeTab ? sanitizeHttpUrl(activeTab.url) : null;
+  // Sites with a dedicated Lite renderer (or aggressive anti-bot protection) open in Lite by default; Live stays one click away.
+  const prefersLite = useMemo(() => {
+    if (!safeHref) return false;
+    try {
+      const host = new URL(safeHref).hostname.replace(/^www\./, '');
+      return /(^|\.)(youtube\.com|youtu\.be|reddit\.com|bsky\.app)$/.test(host);
+    } catch {
+      return false;
+    }
+  }, [safeHref]);
+  const jsBlockedForActive = useMemo(() => {
+    if (!safeHref) return false;
+    try {
+      const origin = new URL(safeHref).origin;
+      const record = sitePermissions.find((p) => p.origin === origin);
+      return record?.javascript === 'block';
+    } catch {
+      return false;
+    }
+  }, [safeHref, sitePermissions]);
   const activeUrlCleaned = useMemo(
     () => (activeTab ? stripTrackingParams(activeTab.url) : { cleanUrl: '', removedParams: [] }),
     [activeTab]
@@ -971,13 +1058,13 @@ export function GhostShellModule() {
                         } else {
                           setFrameLoading(true);
                           setFrameReloadKey((k) => k + 1);
-                          if (paneMode === 'speeddial') setPaneMode('visual');
+                          if (paneMode === 'speeddial') setPaneMode('live');
                         }
                       }}
                       className="h-9 w-8 flex items-center justify-center rounded-lg text-[#9BA8BA] hover:text-white hover:bg-[#18202C] shrink-0"
                       title="Reload page"
                     >
-                      {loadingTabId === activeTab.id || (frameLoading && (paneMode === 'visual' || paneMode === 'direct')) ? (
+                      {loadingTabId === activeTab.id || (frameLoading && (paneMode === 'visual' || paneMode === 'direct' || paneMode === 'live')) ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-[#22D3EE]" />
                       ) : (
                         <RotateCw className="w-3.5 h-3.5" />
@@ -1128,7 +1215,8 @@ export function GhostShellModule() {
                   <div className="inline-flex items-center gap-1 bg-[#06080B] border border-[#1E2736] rounded-lg p-0.5 overflow-x-auto max-w-full">
                     {(
                       [
-                        { id: 'visual', label: 'Live Web' },
+                        { id: 'live', label: 'Live' },
+                        { id: 'visual', label: 'Lite' },
                         { id: 'direct', label: 'Direct' },
                         { id: 'speeddial', label: 'Home' },
                         { id: 'reader', label: 'Reader' },
@@ -1142,7 +1230,7 @@ export function GhostShellModule() {
                         type="button"
                         onClick={() => {
                           setPaneMode(m.id);
-                          if ((m.id === 'visual' || m.id === 'direct') && activeTab) {
+                          if ((m.id === 'visual' || m.id === 'direct' || m.id === 'live') && activeTab) {
                             setFrameLoading(true);
                           }
                           if (
@@ -1182,6 +1270,8 @@ export function GhostShellModule() {
                       {ROUTING_OPTIONS.map((r) => (
                         <option key={r} value={r}>
                           {r}
+                          {liveInfo && r === 'Tor SOCKS5' && !liveInfo.tor ? ' (not set up)' : ''}
+                          {liveInfo && r === 'WARP WireGuard' && !liveInfo.warp ? ' (not set up)' : ''}
                         </option>
                       ))}
                     </select>
@@ -1321,8 +1411,64 @@ export function GhostShellModule() {
                 {/* Single or Split View Body */}
                 <div className={`grid grid-cols-1 ${secondaryTab ? 'xl:grid-cols-2' : ''}`}>
                   <div className={paneMode === 'visual' || paneMode === 'direct' ? 'min-w-0 relative bg-[#080B10]' : 'p-4 lg:p-5 min-h-[420px]'}>
-                    {/* LIVE VISUAL PROXY VIEW (real rendered HTML/CSS/images inside sandboxed iframe) */}
-                    {paneMode === 'visual' && activeProxySrc && (
+                    {/* LIVE MODE: JavaScript-capable proxy inside an opaque-origin sandbox */}
+                    {paneMode === 'live' && activeLiveSrc && !jsBlockedForActive && !prefersLite && activeSafety.safe && (
+                      <div className={`relative w-full ${viewportHeightClass} flex flex-col bg-[#0A0E14]`}>
+                        <div className="px-3 py-1 bg-[#0A0E14] border-b border-[#1E2736] flex items-center justify-between gap-2 text-[11px] text-[#8B9BB0] shrink-0">
+                          <span className="inline-flex items-center gap-1.5 truncate font-mono">
+                            <Zap className="w-3 h-3 text-[#10B981] shrink-0" />
+                            Live · JavaScript on · container {activeTab.containerId} · {activeTab.userAgent}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button type="button" onClick={() => setPaneMode('reader')} className="text-[#9BA8BA] hover:text-white">
+                              Reader
+                            </button>
+                            <button type="button" onClick={() => setPaneMode('visual')} className="text-[#22D3EE] hover:underline">
+                              Lite
+                            </button>
+                          </div>
+                        </div>
+                        <LiveFrame
+                          key={`live-${activeTab.id}-${frameReloadKey}-${activeTab.containerId}-${activeTab.userAgent}-${activeTab.adShield}`}
+                          src={activeLiveSrc}
+                          title={activeTab.title}
+                          zoomClass={activeZoomClass}
+                          loading={frameLoading}
+                          realUrl={safeHref ?? ''}
+                          onNav={(url, title) => {
+                            if (!activeTab) return;
+                            updateTab(activeTab.id, {
+                              ...(url && url !== activeTab.url ? { url } : {}),
+                              ...(title ? { title: title.slice(0, 60) } : {}),
+                            });
+                            if (url && url !== activeTab.url && !activeTab.burner) recordHistory(url, title || activeTab.title, activeTab.containerId);
+                          }}
+                          onOpen={(url) => {
+                            if (!activeTab) return;
+                            const clean = sanitizeHttpUrl(url);
+                            if (!clean) return;
+                            openTab(activeTab.containerId, { title: new URL(clean).hostname.replace(/^www\./, ''), url: clean });
+                          }}
+                          onReady={() => setFrameLoading(false)}
+                          onLite={() => setPaneMode('visual')}
+                          onConsole={(entry) => {
+                            setPageConsole((prev) => {
+                              if (prev.length && prev[prev.length - 1].text === entry.text) return prev;
+                              return [...prev.slice(-199), entry];
+                            });
+                            if (entry.level === 'error') console.warn('[ghostshell-live]', entry.text, entry.url);
+                          }}
+                        />
+                      </div>
+                    )}
+                    {paneMode === 'live' && jsBlockedForActive && activeSafety.safe && (
+                      <div className="p-4 text-xs text-[#FACC15] bg-[#1D1A12] border-b border-[#3B3418]">
+                        JavaScript is blocked for this site (Settings &gt; Site permissions), so it opens in Lite mode.
+                      </div>
+                    )}
+
+                    {/* LITE MODE (static, no scripts) */}
+                    {(paneMode === 'visual' || (paneMode === 'live' && (jsBlockedForActive || prefersLite))) && activeProxySrc && (
                       <div className={`relative w-full ${viewportHeightClass} flex flex-col bg-[#0A0E14]`}>
                         {frameLoading && (
                           <div className="absolute inset-x-0 top-0 z-10 h-1 bg-[#0D1117] overflow-hidden">
@@ -1332,7 +1478,7 @@ export function GhostShellModule() {
                         <div className="px-3 py-1 bg-[#0A0E14] border-b border-[#1E2736] flex items-center justify-between gap-2 text-[11px] text-[#8B9BB0] shrink-0">
                           <span className="inline-flex items-center gap-1.5 truncate font-mono">
                             <Globe className="w-3 h-3 text-[#22D3EE] shrink-0" />
-                            Visual Lite · scripts blocked · {activeTab.userAgent}
+                            Lite · no scripts · {activeTab.userAgent}
                           </span>
                           <div className="flex items-center gap-2 shrink-0">
                             <button
@@ -1344,6 +1490,9 @@ export function GhostShellModule() {
                               className="text-[#9BA8BA] hover:text-white"
                             >
                               Reader
+                            </button>
+                            <button type="button" onClick={() => setPaneMode('live')} className="text-[#22D3EE] hover:underline">
+                              Live
                             </button>
                             <button
                               type="button"
@@ -1378,7 +1527,7 @@ export function GhostShellModule() {
                               type="button"
                               onClick={() => {
                                 setFrameLoading(true);
-                                setPaneMode('visual');
+                                setPaneMode('live');
                               }}
                               className="text-[#22D3EE] hover:underline"
                             >
@@ -1411,7 +1560,7 @@ export function GhostShellModule() {
                             <p>Direct framing is only available for safe external public websites.</p>
                             <button
                               type="button"
-                              onClick={() => setPaneMode('visual')}
+                              onClick={() => setPaneMode('live')}
                               className="px-3 py-1.5 bg-[#22D3EE] text-[#06080B] font-medium rounded-lg"
                             >
                               Switch to Live Web
@@ -1531,7 +1680,7 @@ export function GhostShellModule() {
                                 });
                                 setBatchOpenDraft('');
                                 setShowBatchOpen(false);
-                                setPaneMode('visual');
+                                setPaneMode('live');
                                 notify(`Opened ${urls.length} tabs in ${activeTab.containerId}.`, 'success');
                               }}
                               className="space-y-2 pt-2"
@@ -1845,7 +1994,7 @@ export function GhostShellModule() {
                       type="button"
                       onClick={() => {
                         openTab(targetProfileId, { title: app.label, url: app.url, switchView: false });
-                        setPaneMode('visual');
+                        setPaneMode('live');
                       }}
                       className="px-3 py-1.5 text-xs font-medium bg-[#131922] border border-[#1E2736] hover:border-[#22D3EE] text-white rounded-lg"
                     >
@@ -2208,7 +2357,7 @@ export function GhostShellModule() {
             setActiveProfileFilter(containerId);
             openTab(containerId, { title: url.replace(/^https?:\/\//, '').slice(0, 26), url, switchView: false });
             setSubView('browser');
-            setPaneMode('visual');
+            setPaneMode('live');
           }}
         />
       )}
