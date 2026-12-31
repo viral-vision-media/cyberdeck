@@ -85,6 +85,8 @@ interface DeckContextValue {
   setClipDrawerOpen: (open: boolean) => void;
   panicLocked: boolean;
   triggerPanicLock: () => void;
+  /** Removes every locally stored workspace/vault datum (used by Blackout Core > Wipe Local). */
+  wipeLocalData: () => void;
   unlockPanic: () => void;
   oledMode: boolean;
   toggleOledMode: () => void;
@@ -153,7 +155,7 @@ interface DeckContextValue {
   removeBlockDomain: (domain: string) => void;
 
   clips: MemoryClip[];
-  addClip: (content: string) => MemoryClip;
+  addClip: (content: string, sensitive?: boolean) => MemoryClip;
   removeClip: (id: string) => void;
   togglePinClip: (id: string) => void;
   clearClips: () => void;
@@ -195,7 +197,7 @@ interface DeckContextValue {
   startSessionVault: (loadStarter: boolean) => void;
   unlockVault: (passphrase: string) => Promise<boolean>;
   lockVault: () => void;
-  saveVaultData: (next: VaultPayload) => Promise<void>;
+  saveVaultData: (next: VaultPayload | ((prev: VaultPayload) => VaultPayload)) => Promise<boolean>;
   resetVault: () => void;
 
   // Backup export / import
@@ -209,7 +211,7 @@ interface DeckContextValue {
   sendToMediaRipper: (url: string) => void;
   sendToCopilot: (prompt: string, mode?: CrossModuleIntent['copilotMode']) => void;
   sendToLeads: (text: string) => void;
-  copyText: (text: string, label?: string, trackClip?: boolean) => Promise<void>;
+  copyText: (text: string, label?: string, trackClip?: boolean, sensitive?: boolean) => Promise<boolean>;
 
   // Toasts
   toasts: DeckToast[];
@@ -219,32 +221,72 @@ interface DeckContextValue {
 
 const DeckContext = createContext<DeckContextValue | null>(null);
 
+function legacyCopyText(text: string): boolean {
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+// Best-effort clipboard auto-clear for secrets: after 60 s, wipe the clipboard only if it still holds the secret
+// (so nothing the user copied meanwhile is clobbered). Where the clipboard cannot be read back, it is cleared anyway.
+let clipboardWipeTimer: number | null = null;
+let lastSecretCopy = '';
+function scheduleClipboardWipe(text: string): void {
+  lastSecretCopy = text;
+  if (clipboardWipeTimer) window.clearTimeout(clipboardWipeTimer);
+  clipboardWipeTimer = window.setTimeout(async () => {
+    clipboardWipeTimer = null;
+    try {
+      if (navigator.clipboard?.readText) {
+        const current = await navigator.clipboard.readText();
+        if (current !== lastSecretCopy) return;
+      }
+      await navigator.clipboard.writeText('');
+    } catch {
+      /* clipboard API unavailable or permission denied: nothing more we can do */
+    }
+  }, 60_000);
+}
+
 function loadWorkspace(): PersistedWorkspace {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) throw new Error('empty');
     const parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
+    // Defaults apply only when a field is missing entirely; a persisted empty list stays empty
+    // (closing every tab must not resurrect the demo tabs). Null/broken items are dropped, not fatal.
+    const list = <T,>(value: unknown, fallback: T[]): T[] =>
+      Array.isArray(value) ? (value as unknown[]).filter((x) => x && typeof x === 'object') as T[] : fallback;
     return {
-      containers: Array.isArray(parsed.containers) && parsed.containers.length ? parsed.containers : DEFAULT_CONTAINERS,
-      tabs: Array.isArray(parsed.tabs) && parsed.tabs.length ? parsed.tabs : DEFAULT_TABS,
-      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : DEFAULT_BOOKMARKS,
-      blocklist: Array.isArray(parsed.blocklist) ? parsed.blocklist : DEFAULT_BLOCKLIST,
-      clips: Array.isArray(parsed.clips)
-        ? parsed.clips.filter((c) => !c.expiresAt || c.expiresAt > Date.now())
-        : DEFAULT_CLIPS,
-      mediaQueue: Array.isArray(parsed.mediaQueue) ? parsed.mediaQueue : DEFAULT_MEDIA_QUEUE,
-      macros: Array.isArray(parsed.macros) ? parsed.macros : DEFAULT_MACROS,
-      lanDevices: Array.isArray(parsed.lanDevices) ? parsed.lanDevices : DEFAULT_LAN_DEVICES,
-      leads: Array.isArray(parsed.leads) ? parsed.leads : [],
-      offlineDocs: Array.isArray(parsed.offlineDocs) ? parsed.offlineDocs : DEFAULT_OFFLINE_DOCS,
+      containers: list(parsed.containers, DEFAULT_CONTAINERS),
+      tabs: list(parsed.tabs, DEFAULT_TABS),
+      bookmarks: list(parsed.bookmarks, DEFAULT_BOOKMARKS),
+      blocklist: list(parsed.blocklist, DEFAULT_BLOCKLIST),
+      clips: list<MemoryClip>(parsed.clips, DEFAULT_CLIPS).filter((c) => !c.expiresAt || c.expiresAt > Date.now()),
+      mediaQueue: list(parsed.mediaQueue, DEFAULT_MEDIA_QUEUE),
+      macros: list(parsed.macros, DEFAULT_MACROS),
+      lanDevices: list(parsed.lanDevices, DEFAULT_LAN_DEVICES),
+      leads: list(parsed.leads, []),
+      offlineDocs: list(parsed.offlineDocs, DEFAULT_OFFLINE_DOCS),
       oledMode: Boolean(parsed.oledMode),
       activeProfileFilter: typeof parsed.activeProfileFilter === 'string' ? parsed.activeProfileFilter : 'ALL',
-      sessionSnapshots: Array.isArray(parsed.sessionSnapshots) ? parsed.sessionSnapshots : [],
-      browsingHistory: Array.isArray(parsed.browsingHistory) ? parsed.browsingHistory : [],
-      downloads: Array.isArray(parsed.downloads) ? parsed.downloads : [],
-      sitePermissions: Array.isArray(parsed.sitePermissions) ? parsed.sitePermissions : DEFAULT_SITE_PERMISSIONS,
-      extensions: Array.isArray(parsed.extensions) && parsed.extensions.length ? parsed.extensions : DEFAULT_EXTENSIONS,
-      browserSettings: { ...DEFAULT_BROWSER_SETTINGS, ...(parsed.browserSettings ?? {}) },
+      sessionSnapshots: list(parsed.sessionSnapshots, []),
+      browsingHistory: list(parsed.browsingHistory, []),
+      downloads: list(parsed.downloads, []),
+      sitePermissions: list(parsed.sitePermissions, DEFAULT_SITE_PERMISSIONS),
+      extensions: list(parsed.extensions, DEFAULT_EXTENSIONS),
+      browserSettings: { ...DEFAULT_BROWSER_SETTINGS, ...(parsed.browserSettings && typeof parsed.browserSettings === 'object' ? parsed.browserSettings : {}) },
     };
   } catch {
     return {
@@ -325,6 +367,8 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
   const [vaultData, setVaultData] = useState<VaultPayload | null>(null);
   const [vaultSessionOnly, setVaultSessionOnly] = useState(false);
   const passphraseRef = useRef<string | null>(null);
+  const vaultDataRef = useRef<VaultPayload | null>(null);
+  vaultDataRef.current = vaultData;
 
   const [intent, setIntent] = useState<CrossModuleIntent>({});
   const [toasts, setToasts] = useState<DeckToast[]>([]);
@@ -356,11 +400,9 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
 
   // Persist non-secret workspace state with 450ms debounce + flush on hide/unload
   // so typing and quick state updates never stall the main thread or churn memory
-  const pendingPayloadRef = useRef<string | null>(null);
-  useEffect(() => {
-    let serialized = '';
-    try {
-      const payload: PersistedWorkspace = {
+  const pendingPayloadRef = useRef<PersistedWorkspace | null>(null);
+  const buildPayload = (): PersistedWorkspace => {
+    return {
         containers,
         tabs: tabs.filter((t) => !t.burner),
         bookmarks,
@@ -378,23 +420,39 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
         downloads: downloads.slice(0, 100),
         sitePermissions,
         extensions,
-        browserSettings,
-      };
-      serialized = JSON.stringify(payload);
-      pendingPayloadRef.current = serialized;
+      browserSettings,
+    };
+  };
+  const writeWorkspace = (payload: PersistedWorkspace): boolean => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      return true;
     } catch {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
+      // Storage full: trim the bulkiest history and retry once before giving up loudly.
       try {
-        if (pendingPayloadRef.current) {
-          localStorage.setItem(STORAGE_KEY, pendingPayloadRef.current);
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({ ...payload, browsingHistory: (payload.browsingHistory ?? []).slice(0, 60), downloads: (payload.downloads ?? []).slice(0, 20) })
+        );
+        notify('Browser storage was full — older history was trimmed to save the rest of your workspace.', 'warn');
+        return true;
+      } catch {
+        notify('Could not save the workspace (browser storage is full). Export a backup from Blackout Core.', 'error');
+        return false;
+      }
+    }
+  };
+  const [storageWarned, setStorageWarned] = useState(false);
+  void storageWarned;
+  void setStorageWarned;
+  useEffect(() => {
+    pendingPayloadRef.current = buildPayload();
+    const timer = window.setTimeout(() => {
+      if (pendingPayloadRef.current) {
+        if (writeWorkspace(pendingPayloadRef.current)) {
           pendingPayloadRef.current = null;
           setLastSavedAt(Date.now());
         }
-      } catch {
-        // Ignore storage quota errors gracefully
       }
     }, 450);
 
@@ -420,21 +478,19 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
     browserSettings,
   ]);
 
+  const latestRef = useRef<() => PersistedWorkspace>(() => buildPayload());
+  latestRef.current = () => buildPayload();
   useEffect(() => {
     const flushPending = () => {
       if (!pendingPayloadRef.current) return;
-      try {
-        localStorage.setItem(STORAGE_KEY, pendingPayloadRef.current);
-        pendingPayloadRef.current = null;
-      } catch {
-        // Ignore quota errors
-      }
+      if (writeWorkspace(latestRef.current())) pendingPayloadRef.current = null;
     };
     window.addEventListener('pagehide', flushPending);
     return () => {
       window.removeEventListener('pagehide', flushPending);
       flushPending();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Auto-wipe sensitive Memory Bank clips only when timed clips exist (zero idle timer overhead)
@@ -450,6 +506,24 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
     }, 1000);
     return () => clearInterval(interval);
   }, [hasTimedClips]);
+
+  const lockVault = useCallback(() => {
+    passphraseRef.current = null;
+    setVaultSessionOnly(false);
+    setVaultData(null);
+  }, []);
+
+  const triggerPanicLock = useCallback(() => {
+    lockVault();
+    setKillSwitchFrozen(true);
+    setCommandOpen(false);
+    setClipDrawerOpen(false);
+    setPanicLocked(true);
+    // Immediately purge sensitive clips from RAM
+    setClips((prev) => prev.filter((c) => !c.expiresAt));
+    // Immediately destroy burner tabs
+    setTabs((prev) => prev.filter((t) => !t.burner));
+  }, [lockVault]);
 
   // Global keyboard shortcuts for Linux PC ergonomics
   useEffect(() => {
@@ -473,11 +547,7 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
         if (!panicLocked) setCommandOpen((o) => !o);
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
-        passphraseRef.current = null;
-        setVaultData(null);
-        setPanicLocked(true);
-        setCommandOpen(false);
-        setClipDrawerOpen(false);
+        triggerPanicLock();
       } else if (e.altKey && !e.ctrlKey && !e.metaKey && shortcutMap[e.key]) {
         e.preventDefault();
         if (!panicLocked) setActiveModule(shortcutMap[e.key]);
@@ -488,25 +558,35 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [panicLocked]);
+  }, [panicLocked, triggerPanicLock]);
 
-  const lockVault = useCallback(() => {
-    passphraseRef.current = null;
-    setVaultSessionOnly(false);
-    setVaultData(null);
-  }, []);
-
-  const triggerPanicLock = useCallback(() => {
-    lockVault();
-    setKillSwitchFrozen(true);
-    setCommandOpen(false);
-    setClipDrawerOpen(false);
-    setPanicLocked(true);
-    // Immediately purge sensitive clips from RAM
-    setClips((prev) => prev.filter((c) => !c.expiresAt));
-    // Immediately destroy burner tabs
-    setTabs((prev) => prev.filter((t) => !t.burner));
-  }, [lockVault]);
+  // Idle auto-lock: the vault locks itself after 10 minutes without interaction.
+  useEffect(() => {
+    if (!vaultData) return;
+    let timer: number | null = null;
+    const arm = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        passphraseRef.current = null;
+        setVaultData(null);
+        notify('Blackbox Vault locked after 10 minutes of inactivity.', 'info');
+      }, 10 * 60_000);
+    };
+    arm();
+    const events = ['mousemove', 'keydown', 'pointerdown', 'touchstart', 'scroll'];
+    let last = 0;
+    const throttled = () => {
+      const now = Date.now();
+      if (now - last < 5000) return;
+      last = now;
+      arm();
+    };
+    events.forEach((ev) => window.addEventListener(ev, throttled, { passive: true }));
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, throttled));
+    };
+  }, [vaultData, notify]);
 
   const unlockPanic = useCallback(() => {
     setPanicLocked(false);
@@ -827,12 +907,15 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Memory Bank 20-Clip Vault
-  const addClip = useCallback((content: string): MemoryClip => {
-    const { tag, sensitive } = detectClipTag(content);
+  const addClip = useCallback((content: string, sensitiveOverride?: boolean): MemoryClip => {
+    const { tag } = detectClipTag(content);
+    // Callers that know they are copying a secret (vault buttons) pass `true` explicitly;
+    // the regex heuristic alone misses ordinary passwords and most tokens.
+    const sensitive = sensitiveOverride ?? detectClipTag(content).sensitive;
     const clip: MemoryClip = {
       id: uid('clip'),
       content: content.trim(),
-      tag,
+      tag: sensitiveOverride ? (tag === 'Text' ? 'Secret' : tag) : tag,
       createdAt: Date.now(),
       expiresAt: sensitive ? Date.now() + 60_000 : null,
     };
@@ -859,16 +942,21 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
   }, [notify]);
 
   const copyText = useCallback(
-    async (text: string, label = 'Copied to clipboard', trackClip = true) => {
+    async (text: string, label = 'Copied to clipboard', trackClip = true, sensitive = false): Promise<boolean> => {
+      let copied = false;
       try {
-        await navigator.clipboard.writeText(text);
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
       } catch {
-        // Fallback inside restricted iframes
+        copied = false;
       }
-      if (trackClip && text.trim()) {
-        addClip(text);
-      }
-      notify(label, 'success');
+      if (!copied) copied = legacyCopyText(text);
+      if (trackClip && text.trim()) addClip(text, sensitive);
+      if (copied && sensitive) scheduleClipboardWipe(text);
+      notify(copied ? label : 'Clipboard unavailable — copy the text manually', copied ? 'success' : 'error');
+      return copied;
     },
     [addClip, notify]
   );
@@ -1063,6 +1151,9 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
         ? { ...STARTER_VAULT_PAYLOAD, recoverySets: [] }
         : { logins: [], apiKeys: [], totp: [], notes: [], recoverySets: [] };
       const blob = await encryptVault(payload, passphrase);
+      // Promoting a session vault over an existing one keeps a one-generation backup.
+      const existing = localStorage.getItem(VAULT_KEY);
+      if (existing && vaultSessionOnly) localStorage.setItem(`${VAULT_KEY}.bak`, existing);
       localStorage.setItem(VAULT_KEY, JSON.stringify(blob));
       passphraseRef.current = passphrase;
       setVaultSessionOnly(false);
@@ -1089,30 +1180,50 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
   const unlockVault = useCallback(
     async (passphrase: string): Promise<boolean> => {
       if (!vaultBlob) return false;
+      if (!crypto?.subtle) {
+        notify('WebCrypto is unavailable on this origin. Open Cyberdeck via http://localhost or HTTPS to use the vault.', 'error');
+        return false;
+      }
       try {
         const decrypted = await decryptVault(vaultBlob, passphrase);
         passphraseRef.current = passphrase;
         setVaultSessionOnly(false);
-        setVaultData({ ...decrypted, recoverySets: decrypted.recoverySets ?? [] });
+        // Heal payloads from older or hand-edited backups so a missing array never crashes the UI.
+        setVaultData({
+          logins: Array.isArray(decrypted.logins) ? decrypted.logins : [],
+          apiKeys: Array.isArray(decrypted.apiKeys) ? decrypted.apiKeys : [],
+          totp: Array.isArray(decrypted.totp) ? decrypted.totp : [],
+          notes: Array.isArray(decrypted.notes) ? decrypted.notes : [],
+          recoverySets: Array.isArray(decrypted.recoverySets) ? decrypted.recoverySets : [],
+        });
         notify('Blackbox Vault unlocked.', 'success');
         return true;
-      } catch {
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'OperationError')) {
+          notify(`Vault could not be decrypted: ${err instanceof Error ? err.message : 'unknown error'}`, 'error');
+        }
         return false;
       }
     },
     [notify, vaultBlob]
   );
 
-  const saveVaultData = useCallback(async (next: VaultPayload) => {
+  const saveVaultData = useCallback(async (next: VaultPayload | ((prev: VaultPayload) => VaultPayload)): Promise<boolean> => {
+    // Updater form always works against the latest state, so overlapping saves never drop each other's data.
+    const resolve = (value: typeof next): VaultPayload => (typeof value === 'function' ? value(vaultDataRef.current ?? { logins: [], apiKeys: [], totp: [], notes: [], recoverySets: [] }) : value);
     if (vaultSessionOnly && !passphraseRef.current) {
-      setVaultData(next);
-      return;
+      setVaultData(resolve(next));
+      return true;
     }
-    if (!passphraseRef.current) throw new Error('Vault is locked');
-    const blob = await encryptVault(next, passphraseRef.current);
+    const pass = passphraseRef.current;
+    if (!pass) throw new Error('Vault is locked');
+    const target = resolve(next);
+    const blob = await encryptVault(target, pass);
+    if (passphraseRef.current !== pass) return false; // locked while encrypting: write nothing
     localStorage.setItem(VAULT_KEY, JSON.stringify(blob));
     setVaultBlob(blob);
-    setVaultData(next);
+    setVaultData(target);
+    return true;
   }, [vaultSessionOnly]);
 
   const resetVault = useCallback(() => {
@@ -1202,9 +1313,10 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
         if (Array.isArray(ws.sitePermissions)) setSitePermissions(ws.sitePermissions);
         if (Array.isArray(ws.extensions)) setExtensions(ws.extensions);
         if (ws.browserSettings) setBrowserSettings((prev) => ({ ...prev, ...ws.browserSettings }));
-        if (parsed.encryptedVault?.alg === 'AES-GCM') {
-          localStorage.setItem(VAULT_KEY, JSON.stringify(parsed.encryptedVault));
-          setVaultBlob(parsed.encryptedVault);
+        const vb = parsed.encryptedVault;
+        if (vb && vb.alg === 'AES-GCM' && typeof vb.ciphertext === 'string' && typeof vb.salt === 'string' && typeof vb.iv === 'string') {
+          localStorage.setItem(VAULT_KEY, JSON.stringify(vb));
+          setVaultBlob(vb);
           setVaultData(null);
           passphraseRef.current = null;
         }
@@ -1219,6 +1331,22 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
 
   // Cross-module routing helpers
   const clearIntent = useCallback(() => setIntent({}), []);
+
+  const wipeLocalData = useCallback(() => {
+    // Cancel any pending debounced write first, or it would resurrect the workspace after the wipe.
+    pendingPayloadRef.current = null;
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(VAULT_KEY);
+      localStorage.removeItem(`${VAULT_KEY}.bak`);
+      localStorage.removeItem('cyberdeck.scratchpad.v1');
+    } catch {
+      /* ignore */
+    }
+    passphraseRef.current = null;
+    setVaultData(null);
+    setVaultBlob(null);
+  }, []);
 
   const sendToInspector = useCallback((url: string) => {
     setClipDrawerOpen(false);
@@ -1255,6 +1383,7 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
       panicLocked,
       triggerPanicLock,
       unlockPanic,
+      wipeLocalData,
       oledMode,
       toggleOledMode,
       killSwitchFrozen,
@@ -1364,6 +1493,7 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
       panicLocked,
       triggerPanicLock,
       unlockPanic,
+      wipeLocalData,
       oledMode,
       toggleOledMode,
       killSwitchFrozen,

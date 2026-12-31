@@ -9,6 +9,7 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
+import { randomUuid } from '../lib/uuid';
 import { useDeck } from '../context/DeckContext';
 import { VpnRoutingPanel } from '../components/VpnRoutingPanel';
 import { sha256Hex } from '../lib/crypto';
@@ -273,7 +274,7 @@ export function NetrunnerModule() {
       return;
     }
     if (lower === 'uuid') {
-      appendLine('out', crypto.randomUUID());
+      appendLine('out', randomUuid());
       return;
     }
     if (lower === 'lock') {
@@ -282,7 +283,11 @@ export function NetrunnerModule() {
     }
     if (lower === 'hash') {
       if (!arg) return appendLine('err', 'Usage: hash <text>');
-      appendLine('out', await sha256Hex(arg));
+      try {
+        appendLine('out', await sha256Hex(arg));
+      } catch (err) {
+        appendLine('err', err instanceof Error ? err.message : 'Hashing is unavailable on this origin.');
+      }
       return;
     }
     if (lower === 'b64enc') {

@@ -24,7 +24,7 @@ import {
   LINUX_ELECTRON_BRIDGE_SNIPPET,
   detectEngineRuntime,
 } from '../lib/engineBridge';
-import { checkUrlSafety, sanitizeHttpUrl } from '../lib/safety';
+import { checkUrlSafety, sanitizeHttpUrl, shellQuote } from '../lib/safety';
 import type { BrowserTab, PermissionValue, SearchEngineId } from '../types/cyberdeck';
 
 export interface DevToolsLoadedPage {
@@ -233,7 +233,7 @@ export function BrowserDownloadsView({ activeProfileId }: { activeProfileId: str
           <div className="divide-y divide-[#1E2736]">
             {downloads.map((dl) => {
               const safe = sanitizeHttpUrl(dl.url);
-              const curlCmd = safe ? `curl -fL -o "${dl.filename.replace(/"/g, '')}" "${safe}"` : '';
+              const curlCmd = safe ? `curl -fL -o ${shellQuote(dl.filename.replace(/[\r\n]/g, ''))} ${shellQuote(safe)}` : '';
               return (
                 <div key={dl.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[#11161F]">
                   <div className="min-w-0 flex-1">

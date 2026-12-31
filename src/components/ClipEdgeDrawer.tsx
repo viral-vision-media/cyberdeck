@@ -69,7 +69,7 @@ export function ClipEdgeDrawer() {
         <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#1E2736]">
           <div>
             <h2 className="text-sm font-semibold text-white">Memory Bank</h2>
-            <p className="text-xs text-[#8B9BB0] tabular-nums">{clips.length} / 20 encrypted clips</p>
+            <p className="text-xs text-[#8B9BB0] tabular-nums">{clips.length} / 20 clips</p>
           </div>
           <div className="flex items-center gap-1">
             <button

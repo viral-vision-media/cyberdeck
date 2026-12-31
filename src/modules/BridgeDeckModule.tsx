@@ -37,6 +37,7 @@ export function BridgeDeckModule() {
     killSwitchFrozen,
     toggleKillSwitch,
     triggerPanicLock,
+    notify,
   } = useDeck();
 
   const [showMacroForm, setShowMacroForm] = useState(false);
@@ -57,12 +58,15 @@ export function BridgeDeckModule() {
   const [timerRunning, setTimerRunning] = useState(false);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('cyberdeck.scratchpad.v1', scratchpad);
-    } catch {
-      // ignore storage errors
-    }
-  }, [scratchpad]);
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem('cyberdeck.scratchpad.v1', scratchpad);
+      } catch {
+        notify('Could not save the scratchpad (browser storage is full).', 'error');
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [scratchpad, notify]);
 
   useEffect(() => {
     if (!timerRunning) return;

@@ -8,6 +8,8 @@ export function BlackoutCoreModule() {
     offlineDocs,
     addOfflineDoc,
     removeOfflineDoc,
+    wipeLocalData,
+    vaultSessionOnly,
     exportDeckBackup,
     importDeckBackup,
     copyText,
@@ -64,9 +66,10 @@ export function BlackoutCoreModule() {
       {/* .deck Encrypted Backup Bar */}
       <div className="deck-surface rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-sm font-semibold text-white">Encrypted .deck System Backup</h2>
+          <h2 className="text-sm font-semibold text-white">.deck Workspace Backup</h2>
           <p className="text-xs text-[#8B9BB0] mt-0.5">
-            Export containers, bookmarks, macros, offline docs, and your ciphertext AES-256 vault into one portable file.
+            Exports containers, bookmarks, macros, history and offline docs in plain text, plus the AES-256 ciphertext of your
+            vault{vaultSessionOnly ? ' — a RAM-only session vault is NOT included; encrypt it first' : ''}. Store the file as carefully as your vault.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -97,8 +100,8 @@ export function BlackoutCoreModule() {
               <button
                 type="button"
                 onClick={() => {
-                  localStorage.removeItem('cyberdeck.workspace.v1');
-                  localStorage.removeItem('cyberdeck.blackbox.v1');
+                  if (!window.confirm('Erase every workspace, vault and clip stored in this browser? This cannot be undone.')) return;
+                  wipeLocalData();
                   localStorage.removeItem('cyberdeck.scratchpad.v1');
                   window.location.reload();
                 }}
@@ -201,7 +204,9 @@ export function BlackoutCoreModule() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => removeOfflineDoc(activeDoc.id)}
+                    onClick={() => {
+                      if (window.confirm(`Delete offline document "${activeDoc.title}"?`)) removeOfflineDoc(activeDoc.id);
+                    }}
                     className="p-1.5 text-[#5C6B80] hover:text-[#EF4444]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

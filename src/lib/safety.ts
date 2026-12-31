@@ -101,6 +101,11 @@ export function detectClipTag(content: string): { tag: ClipTag; sensitive: boole
   return { tag: 'Text', sensitive: false };
 }
 
+/** POSIX shell single-quote escaping: safe for Termux/bash copy-paste commands. */
+export function shellQuote(value: string): string {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
 export function isMediaUrl(url: string): boolean {
   return /(youtube\.com|youtu\.be|instagram\.com|tiktok\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|reddit\.com|vimeo\.com)/i.test(
     url
@@ -159,7 +164,7 @@ export function buildYtDlpCommand(
   if (extra?.browserCookies && extra.browserCookies !== 'none') {
     parts.push(`--cookies-from-browser ${extra.browserCookies}`);
   } else if (job.cookieContainer !== 'none') {
-    parts.push(`--cookies "~/cyberdeck/cookies/${job.cookieContainer.toLowerCase()}.txt"`);
+    parts.push(`--cookies "~/cyberdeck/cookies/${job.cookieContainer.toLowerCase().replace(/[^a-z0-9_-]/g, '')}.txt"`);
   }
 
   const outputPath =
@@ -174,9 +179,9 @@ export function buildYtDlpCommand(
 
   let cmd = parts.join(' ');
   if (job.transcribe) {
-    cmd += `\nwhisper --model base --output_format txt --output_dir "${
-      platform === 'termux' ? '~/storage/shared/Cyberdeck/Transcripts' : '~/Cyberdeck/Transcripts'
-    }" <output_file>`;
+    // yt-dlp hands the real output path to --exec, so the transcript step never depends on a placeholder.
+    const transcriptDir = platform === 'termux' ? '~/storage/shared/Cyberdeck/Transcripts' : '~/Cyberdeck/Transcripts';
+    cmd += `\nmkdir -p "${transcriptDir}" && yt-dlp ${shellQuote(job.url)} --skip-download --exec "whisper --model base --output_format txt --output_dir ${transcriptDir.replace('~', '$HOME')} %(filepath)q"`;
   }
   return cmd;
 }

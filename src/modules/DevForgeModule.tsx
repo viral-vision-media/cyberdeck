@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Copy, Cpu, RefreshCw } from 'lucide-react';
+import { randomUuid } from '../lib/uuid';
 import { useDeck } from '../context/DeckContext';
 import { generateStrongPassword } from '../lib/crypto';
 import { parallelSha256Batch, type ParallelHashBatchResult } from '../lib/hardwareAccel';
@@ -75,7 +76,7 @@ export function DevForgeModule() {
   const [regexText, setRegexText] = useState('Contact ops@cyberdeck.local or admin@example.org for access.');
 
   // Generators
-  const [genUuid, setGenUuid] = useState(() => crypto.randomUUID());
+  const [genUuid, setGenUuid] = useState(() => randomUuid());
   const [genHex, setGenHex] = useState(() => hexFromBytes(crypto.getRandomValues(new Uint8Array(32))));
   const [genPass, setGenPass] = useState(() => generateStrongPassword(24));
 
@@ -466,7 +467,7 @@ export function DevForgeModule() {
             {
               label: 'UUID v4',
               val: genUuid,
-              regen: () => setGenUuid(crypto.randomUUID()),
+              regen: () => setGenUuid(randomUuid()),
             },
             {
               label: '256-bit Hex Token',

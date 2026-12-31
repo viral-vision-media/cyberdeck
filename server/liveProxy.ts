@@ -139,7 +139,9 @@ function rewriteSrcset(srcset: string, base: string, asset: (abs: string) => str
 
 /** Conservative JS rewrite: fix relative ES-module specifiers and document.currentScript.src. */
 export function rewriteJs(code: string, jsUrl: string, asset: (abs: string) => string): string {
-  let out = code.replace(/\/\/[#@]\s*sourceMappingURL=[^\n]*/g, '');
+  // NOTE: never strip sourceMappingURL comments with a regex — in minified code the text can appear inside a
+  // string literal and a line-oriented pattern then deletes tens of kilobytes of real code.
+  let out = code;
   out = out.replace(/(from\s*|import\s*\(\s*|import\s*)(["'])(\.{1,2}\/[^"']+|\/[^"']+\.(?:m?js))(["'])/g, (match, lead: string, q1: string, spec: string, q2: string) => {
     const abs = safeResolve(spec, jsUrl);
     if (!abs) return match;

@@ -127,12 +127,16 @@ export function BlackboxVaultModule() {
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (passphrase.length < 6) {
-      setAuthError('Passphrase must be at least 6 characters.');
+    if (passphrase.length < 8) {
+      setAuthError('Passphrase must be at least 8 characters (12+ recommended).');
       return;
     }
     if (passphrase !== confirmPass) {
       setAuthError('Passphrases do not match.');
+      return;
+    }
+    if (!window.isSecureContext) {
+      setAuthError('The vault needs a secure origin. Open Cyberdeck via http://localhost or HTTPS.');
       return;
     }
     setBusy(true);
@@ -150,6 +154,10 @@ export function BlackboxVaultModule() {
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    if (!window.isSecureContext) {
+      setAuthError('The vault needs a secure origin. Open Cyberdeck via http://localhost or HTTPS (e.g. http://127.0.0.1:' + window.location.port + ').');
+      return;
+    }
     setBusy(true);
     const ok = await unlockVault(passphrase);
     setBusy(false);
@@ -160,16 +168,37 @@ export function BlackboxVaultModule() {
     }
   };
 
+  // Locking must also hide anything that was revealed, clear search and drop typed secrets.
+  useEffect(() => {
+    if (!vaultUnlocked) {
+      setRevealedIds({});
+      setTotpCodes({});
+      setSearch('');
+      setPassphrase('');
+      setConfirmPass('');
+      setLoginPass('');
+      setKeyValue('');
+      setTotpSecret('');
+      setNoteBody('');
+    }
+  }, [vaultUnlocked]);
+
   const toggleReveal = (id: string) => {
     setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const persist = async (next: NonNullable<typeof vaultData>, msg: string) => {
+  const persist = async (next: Parameters<typeof saveVaultData>[0], msg: string): Promise<boolean> => {
     try {
-      await saveVaultData(next);
+      const ok = await saveVaultData(next);
+      if (ok === false) {
+        notify('Vault was locked while saving — nothing was written.', 'warn');
+        return false;
+      }
       notify(msg, 'success');
+      return true;
     } catch {
       notify('Failed to encrypt and save vault.', 'error');
+      return false;
     }
   };
 
@@ -271,6 +300,12 @@ export function BlackboxVaultModule() {
 
   const recoverySets = vaultData.recoverySets ?? [];
   const activeNotes = vaultData.notes.filter((n) => !n.expiresAt || n.expiresAt > now);
+  useEffect(() => {
+    if (vaultData && vaultData.notes.some((n) => n.expiresAt && n.expiresAt <= Date.now())) {
+      void persist((prev) => ({ ...prev, notes: prev.notes.filter((n) => !n.expiresAt || n.expiresAt > Date.now()) }), 'Expired notes deleted.');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [now]);
   const q = search.trim().toLowerCase();
   const visibleLogins = vaultData.logins.filter(
     (l) => !q || l.title.toLowerCase().includes(q) || l.username.toLowerCase().includes(q) || l.containerId.toLowerCase().includes(q)
@@ -303,7 +338,8 @@ export function BlackboxVaultModule() {
       codes: lines.map((value) => ({ value, used: false })),
       updatedAt: Date.now(),
     };
-    await persist({ ...vaultData, recoverySets: [item, ...recoverySets] }, `Saved ${lines.length} recovery codes.`);
+    const saved = await persist((prev) => ({ ...prev, recoverySets: [item, ...(prev.recoverySets ?? [])] }), `Saved ${lines.length} recovery codes.`);
+    if (!saved) return;;
     setRecService('');
     setRecAccount('');
     setRecRawCodes('');
@@ -312,12 +348,15 @@ export function BlackboxVaultModule() {
   const handlePromoteSession = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (passphrase.length < 6) {
-      setAuthError('Passphrase must be at least 6 characters.');
+    if (passphrase.length < 8) {
+      setAuthError('Passphrase must be at least 8 characters (12+ recommended).');
       return;
     }
     if (passphrase !== confirmPass) {
       setAuthError('Passphrases do not match.');
+      return;
+    }
+    if (vaultBlob && !window.confirm('An encrypted vault already exists on this device. The previous vault is backed up, but this session will replace it. Continue?')) {
       return;
     }
     setBusy(true);
@@ -353,7 +392,8 @@ export function BlackboxVaultModule() {
       notes: '',
       updatedAt: Date.now(),
     };
-    await persist({ ...vaultData, logins: [item, ...vaultData.logins] }, 'Login saved and encrypted.');
+    const saved = await persist((prev) => ({ ...prev, logins: [item, ...prev.logins] }), 'Login saved and encrypted.');
+    if (!saved) return;;
     setLoginTitle('');
     setLoginUser('');
     setLoginPass('');
@@ -362,18 +402,33 @@ export function BlackboxVaultModule() {
 
   const handleBulkImportLogins = async (e: React.FormEvent) => {
     e.preventDefault();
-    const lines = bulkLoginText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && !/^name,url,username,password/i.test(l) && !/^title,/i.test(l));
+    const lines = bulkLoginText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (lines.length === 0) return;
 
     const imported: VaultLogin[] = [];
-    for (const line of lines.slice(0, 100)) {
-      const cols = line.includes(',')
-        ? line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''))
-        : line.split('|').map((c) => c.trim());
-      if (cols.length >= 4) {
+    const rows = lines.map(parseCsvLine).filter((r) => r.some((c) => c.trim()));
+    const header = rows[0].map((c) => c.trim().toLowerCase());
+    const hasHeader = header.some((c) => ['name', 'title', 'url', 'login_uri', 'username', 'login_username', 'password', 'login_password'].includes(c));
+    const col = (...names: string[]) => header.findIndex((c) => names.includes(c));
+    const idxTitle = col('name', 'title');
+    const idxUrl = col('url', 'login_uri', 'website', 'origin');
+    const idxUser = col('username', 'login_username', 'user name', 'email');
+    const idxPass = col('password', 'login_password');
+    const dataRows = (hasHeader ? rows.slice(1) : rows).slice(0, 100);
+    for (const cols of dataRows) {
+      if (hasHeader && idxPass >= 0) {
+        if (!cols[idxPass]) continue;
+        imported.push({
+          id: uid('vl'),
+          title: (idxTitle >= 0 ? cols[idxTitle] : '') || cols[idxUser] || 'Imported Login',
+          url: idxUrl >= 0 ? cols[idxUrl] : '',
+          username: idxUser >= 0 ? cols[idxUser] : '',
+          password: cols[idxPass],
+          containerId: loginContainer,
+          notes: 'CSV import',
+          updatedAt: Date.now(),
+        });
+      } else if (cols.length >= 4) {
         imported.push({
           id: uid('vl'),
           title: cols[0] || 'Imported Login',
@@ -414,7 +469,8 @@ export function BlackboxVaultModule() {
       return;
     }
 
-    await persist({ ...vaultData, logins: [...imported, ...vaultData.logins] }, `Imported ${imported.length} logins into ${loginContainer}.`);
+    const saved = await persist((prev) => ({ ...prev, logins: [...imported, ...prev.logins] }), `Imported ${imported.length} logins into ${loginContainer}.`);
+    if (!saved) return;;
     setBulkLoginText('');
     setBulkImportOpen(false);
   };
@@ -431,7 +487,8 @@ export function BlackboxVaultModule() {
       quotaNote: keyQuota.trim(),
       updatedAt: Date.now(),
     };
-    await persist({ ...vaultData, apiKeys: [item, ...vaultData.apiKeys] }, 'API key encrypted in vault.');
+    const saved = await persist((prev) => ({ ...prev, apiKeys: [item, ...prev.apiKeys] }), 'API key encrypted in vault.');
+    if (!saved) return;;
     setKeyName('');
     setKeyValue('');
     setKeyExpires('');
@@ -448,7 +505,8 @@ export function BlackboxVaultModule() {
       secret: totpSecret.replace(/\s+/g, '').toUpperCase(),
       containerId: totpContainer,
     };
-    await persist({ ...vaultData, totp: [item, ...vaultData.totp] }, '2FA authenticator added.');
+    const saved = await persist((prev) => ({ ...prev, totp: [item, ...prev.totp] }), '2FA authenticator added.');
+    if (!saved) return;;
     setTotpIssuer('');
     setTotpAccount('');
     setTotpSecret('');
@@ -466,7 +524,8 @@ export function BlackboxVaultModule() {
       expiresAt: delta ? Date.now() + delta : null,
       createdAt: Date.now(),
     };
-    await persist({ ...vaultData, notes: [item, ...vaultData.notes] }, 'Encrypted note stored.');
+    const saved = await persist((prev) => ({ ...prev, notes: [item, ...prev.notes] }), 'Encrypted note stored.');
+    if (!saved) return;;
     setNoteTitle('');
     setNoteBody('');
   };
@@ -703,7 +762,7 @@ export function BlackboxVaultModule() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => copyText(l.password, 'Password copied (auto-wipes in 60s)', true)}
+                        onClick={() => copyText(l.password, 'Password copied (auto-wipes in 60s)', true, true)}
                         className="px-2.5 py-2 text-xs text-[#22D3EE] bg-[#131922] border border-[#1E2736] rounded-lg hover:border-[#22D3EE] inline-flex items-center gap-1"
                       >
                         <Copy className="w-3.5 h-3.5" /> Pass
@@ -842,7 +901,7 @@ export function BlackboxVaultModule() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => copyText(k.keyValue, 'API key copied (auto-wipes in 60s)', true)}
+                      onClick={() => copyText(k.keyValue, 'API key copied (auto-wipes in 60s)', true, true)}
                       className="px-2.5 py-1.5 text-xs text-[#22D3EE] bg-[#132230] border border-[#22D3EE]/30 rounded-lg hover:border-[#22D3EE]"
                     >
                       Copy Key
@@ -928,7 +987,7 @@ export function BlackboxVaultModule() {
                   <div className="flex items-center justify-between gap-3">
                     <button
                       type="button"
-                      onClick={() => copyText(live.code, '6-digit code copied (auto-wipes in 60s)', true)}
+                      onClick={() => copyText(live.code, '6-digit code copied (auto-wipes in 60s)', true, true)}
                       className="font-mono text-2xl font-bold tracking-[0.18em] text-[#22D3EE] hover:text-white tabular-nums transition-colors"
                       title="Click to copy OTP"
                     >
@@ -1038,7 +1097,7 @@ export function BlackboxVaultModule() {
                       >
                         <button
                           type="button"
-                          onClick={() => copyText(c.value, 'Recovery code copied (auto-wipes in 60s)', true)}
+                          onClick={() => copyText(c.value, 'Recovery code copied (auto-wipes in 60s)', true, true)}
                           className="truncate text-left hover:text-[#22D3EE]"
                         >
                           {c.value}
@@ -1051,7 +1110,7 @@ export function BlackboxVaultModule() {
                                 ? { ...rs, codes: rs.codes.map((item, i) => (i === idx ? { ...item, used: !item.used } : item)) }
                                 : rs
                             );
-                            persist({ ...vaultData, recoverySets: updated }, c.used ? 'Marked unused.' : 'Marked used.');
+                            persist((prev) => ({ ...prev, recoverySets: updated }), c.used ? 'Marked unused.' : 'Marked used.');
                           }}
                           className={`shrink-0 ${c.used ? 'text-[#5C6B80]' : 'text-[#10B981]'}`}
                           title={c.used ? 'Mark unused' : 'Mark used'}
@@ -1185,4 +1244,35 @@ export function BlackboxVaultModule() {
       )}
     </div>
   );
+}
+
+/** RFC 4180-style CSV line parser: handles quoted fields, escaped quotes ("") and commas inside quotes. */
+function parseCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === ',') {
+      out.push(field);
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  out.push(field);
+  return out;
 }

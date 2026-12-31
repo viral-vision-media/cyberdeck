@@ -38,18 +38,31 @@ export function FieldHudModule() {
     window.addEventListener('offline', onOffline);
 
     const nav = navigator as Navigator & {
-      getBattery?: () => Promise<{ level: number; charging: boolean; addEventListener: (e: string, cb: () => void) => void }>;
+      getBattery?: () => Promise<{
+        level: number;
+        charging: boolean;
+        addEventListener: (e: string, cb: () => void) => void;
+        removeEventListener: (e: string, cb: () => void) => void;
+      }>;
     };
+    let attached: { removeEventListener: (e: string, cb: () => void) => void } | null = null;
+    let update: (() => void) | null = null;
     if (nav.getBattery) {
-      nav.getBattery().then((bat) => {
-        const update = () => setBattery({ level: Math.round(bat.level * 100), charging: bat.charging });
-        update();
-        bat.addEventListener('levelchange', update);
-        bat.addEventListener('chargingchange', update);
-      }).catch(() => undefined);
+      nav.getBattery()
+        .then((bat) => {
+          attached = bat;
+          update = () => setBattery({ level: Math.round(bat.level * 100), charging: bat.charging });
+          update();
+          bat.addEventListener('levelchange', update);
+          bat.addEventListener('chargingchange', update);
+        })
+        .catch(() => undefined);
     }
-
     return () => {
+      if (attached && update) {
+        attached.removeEventListener('levelchange', update);
+        attached.removeEventListener('chargingchange', update);
+      }
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };

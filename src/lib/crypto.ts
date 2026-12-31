@@ -1,6 +1,15 @@
 import type { EncryptedBlob, VaultPayload } from '../types/cyberdeck';
 
-const PBKDF2_ITERATIONS = 120_000;
+// OWASP recommends ≥ 600,000 iterations for PBKDF2-HMAC-SHA256 (2023+). Older blobs keep their own count and still decrypt.
+export const PBKDF2_ITERATIONS = 600_000;
+const PBKDF2_MIN_ITERATIONS = 120_000;
+
+function requireSubtle(): SubtleCrypto {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('WebCrypto is unavailable on this origin. Open Cyberdeck via http://localhost or HTTPS to use the vault.');
+  }
+  return crypto.subtle;
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -21,10 +30,11 @@ function base64ToBytes(b64: string): Uint8Array {
 
 async function deriveKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
   const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, [
+  const subtle = requireSubtle();
+  const baseKey = await subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, [
     'deriveKey',
   ]);
-  return crypto.subtle.deriveKey(
+  return subtle.deriveKey(
     {
       name: 'PBKDF2',
       salt: salt as BufferSource,
@@ -39,11 +49,12 @@ async function deriveKey(passphrase: string, salt: Uint8Array, iterations: numbe
 }
 
 export async function encryptVault(payload: VaultPayload, passphrase: string): Promise<EncryptedBlob> {
+  requireSubtle();
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(passphrase, salt, PBKDF2_ITERATIONS);
   const encoded = new TextEncoder().encode(JSON.stringify(payload));
-  const cipherBuffer = await crypto.subtle.encrypt(
+  const cipherBuffer = await requireSubtle().encrypt(
     { name: 'AES-GCM', iv: iv as BufferSource },
     key,
     encoded
@@ -64,8 +75,9 @@ export async function decryptVault(blob: EncryptedBlob, passphrase: string): Pro
   const salt = base64ToBytes(blob.salt);
   const iv = base64ToBytes(blob.iv);
   const ciphertext = base64ToBytes(blob.ciphertext);
-  const key = await deriveKey(passphrase, salt, blob.iterations || PBKDF2_ITERATIONS);
-  const plainBuffer = await crypto.subtle.decrypt(
+  const iterations = Math.max(PBKDF2_MIN_ITERATIONS, Number(blob.iterations) || PBKDF2_MIN_ITERATIONS);
+  const key = await deriveKey(passphrase, salt, iterations);
+  const plainBuffer = await requireSubtle().decrypt(
     { name: 'AES-GCM', iv: iv as BufferSource },
     key,
     ciphertext as BufferSource
@@ -75,7 +87,7 @@ export async function decryptVault(blob: EncryptedBlob, passphrase: string): Pro
 }
 
 export async function sha256Hex(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  const buf = await requireSubtle().digest('SHA-256', new TextEncoder().encode(text));
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
@@ -122,7 +134,7 @@ export async function generateTotp(
     c = Math.floor(c / 256);
   }
 
-  const cryptoKey = await crypto.subtle.importKey(
+  const cryptoKey = await requireSubtle().importKey(
     'raw',
     keyBytes as BufferSource,
     { name: 'HMAC', hash: 'SHA-1' },
@@ -131,7 +143,7 @@ export async function generateTotp(
   );
 
   const hmac = new Uint8Array(
-    await crypto.subtle.sign('HMAC', cryptoKey, counterBytes as BufferSource)
+    await requireSubtle().sign('HMAC', cryptoKey, counterBytes as BufferSource)
   );
   const offset = hmac[hmac.length - 1] & 0x0f;
   const binary =
