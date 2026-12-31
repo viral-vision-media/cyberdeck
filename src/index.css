@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-deck-bg: #06080b;
+  --color-deck-surface: #0d1117;
+  --color-deck-elevated: #131922;
+  --color-deck-hover: #18202c;
+  --color-deck-border: #1e2736;
+  --color-deck-border-strong: #2b384d;
+  --color-deck-ink: #e6edf3;
+  --color-deck-muted: #8b9bb0;
+  --color-deck-subtle: #5c6b80;
+  --color-deck-accent: #22d3ee;
+  --color-deck-accent-dim: #0e7490;
+  --color-deck-emerald: #10b981;
+  --color-deck-amber: #f59e0b;
+  --color-deck-crimson: #ef4444;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg-canvas: #06080b;
+    --bg-surface: #0d1117;
+    --bg-elevated: #131922;
+    --border-hairline: #1e2736;
+  }
+
+  html.oled-mode {
+    --bg-canvas: #000000;
+    --bg-surface: #050709;
+    --bg-elevated: #0a0d12;
+    --border-hairline: #171e29;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--bg-canvas);
+    color: #e6edf3;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+  }
+
+  * {
+    border-color: var(--border-hairline);
+  }
+}
+
+/* Custom subtle scrollbars matching hardware console aesthetic */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e2736;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #2e3c52;
+}
+
+/* Precision surface grid texture (subtle, low-contrast, zero clutter) */
+.deck-grid-bg {
+  background-color: var(--bg-canvas);
+  background-image:
+    linear-gradient(to right, rgba(34, 211, 238, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 211, 238, 0.03) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+html.oled-mode .deck-grid-bg {
+  background-image: none;
+  background-color: #000000;
+}
+
+.deck-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.deck-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+}
+
+/* Safe area padding for mobile thumb docks */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Integrated/discrete GPU compositing & layout containment when Hardware Acceleration is active */
+html.gpu-accel .deck-surface {
+  contain: layout style;
+}
+
+html.gpu-accel .gpu-layer,
+html.gpu-accel aside,
+html.gpu-accel iframe {
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}
+

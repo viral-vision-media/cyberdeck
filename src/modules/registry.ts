@@ -1,0 +1,105 @@
+import type { ModuleDefinition } from '../types/cyberdeck';
+
+export const MODULE_REGISTRY: ModuleDefinition[] = [
+  {
+    id: 'bridge',
+    label: 'Bridge Deck',
+    shortLabel: 'Bridge',
+    description: 'Central tab matrix, macros, and system controls',
+    group: 'Core',
+    shortcut: '1',
+  },
+  {
+    id: 'ghostshell',
+    label: 'GhostShell',
+    shortLabel: 'Browser',
+    description: 'Multi-account container workspace and smart bookmarks',
+    group: 'Core',
+    shortcut: '2',
+  },
+  {
+    id: 'research',
+    label: 'Research Lab',
+    shortLabel: 'Research',
+    description: 'Public page scraper, batch extractor, and AI synthesis',
+    group: 'Core',
+    shortcut: 'r',
+  },
+  {
+    id: 'copilot',
+    label: 'Neural Co-Pilot',
+    shortLabel: 'Co-Pilot',
+    description: 'Parallel AI lanes, summarizer, briefing, and code helper',
+    group: 'Core',
+    shortcut: '3',
+  },
+  {
+    id: 'leads',
+    label: 'Leads & Sheets',
+    shortLabel: 'Sheets',
+    description: 'AI contact extractor, editable sheet, CSV & Markdown export',
+    group: 'Core',
+    shortcut: '4',
+  },
+  {
+    id: 'forge',
+    label: 'Dev Forge',
+    shortLabel: 'Forge',
+    description: 'JWT decoder, SHA/HMAC hashes, JSON, regex, and chmod tools',
+    group: 'Utilities',
+    shortcut: '5',
+  },
+  {
+    id: 'blackbox',
+    label: 'Blackbox Vault',
+    shortLabel: 'Vault',
+    description: 'AES-256 encrypted logins, API keys, 2FA TOTP, and notes',
+    group: 'Security',
+    shortcut: '6',
+  },
+  {
+    id: 'netrunner',
+    label: 'Netrunner Suite',
+    shortLabel: 'Netrunner',
+    description: 'DNS lookups, header auditing, LAN map, and CyberShell',
+    group: 'Security',
+    shortcut: '7',
+  },
+  {
+    id: 'memory',
+    label: 'Memory Bank',
+    shortLabel: 'Clips',
+    description: 'Rolling 20-clip clipboard vault with 60s auto-wipe',
+    group: 'Utilities',
+    shortcut: '8',
+  },
+  {
+    id: 'media',
+    label: 'Media Ripper',
+    shortLabel: 'Media',
+    description: 'yt-dlp and FFmpeg pipeline builder for Linux and Termux',
+    group: 'Utilities',
+    shortcut: '9',
+  },
+  {
+    id: 'field',
+    label: 'Field HUD',
+    shortLabel: 'Sensors',
+    description: 'Live device telemetry, audio spectrum, and optic scanner',
+    group: 'Utilities',
+    shortcut: '0',
+  },
+  {
+    id: 'blackout',
+    label: 'Blackout Core',
+    shortLabel: 'Offline',
+    description: 'Offline reference archive and .deck encrypted backups',
+    group: 'Utilities',
+    shortcut: '-',
+  },
+];
+
+export const MODULE_MAP = Object.fromEntries(MODULE_REGISTRY.map((m) => [m.id, m])) as Record<
+  ModuleDefinition['id'],
+  ModuleDefinition
+>;

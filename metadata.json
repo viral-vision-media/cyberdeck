@@ -1,0 +1,6 @@
+{
+  "name": "Cyberdeck",
+  "description": "Modular portable terminal workspace combining multi-account container browsing, encrypted AES-256 vault, 2FA authenticator, clipboard memory bank, DNS and header auditing, media pipeline builder, and AI co-pilot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
