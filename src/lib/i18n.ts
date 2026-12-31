@@ -43,6 +43,7 @@ const KEYS = [
   'findInPage', 'print', 'devTools', 'newTab', 'newAccount', 'openExternal', 'translate', 'summarize', 'cancel', 'copy', 'language',
 ] as const;
 export type I18nKey = (typeof KEYS)[number];
+export const I18N_KEYS: readonly string[] = KEYS;
 
 const DICTIONARIES: Record<string, Dict> = {
   en: {
@@ -163,6 +164,8 @@ const DICTIONARIES: Record<string, Dict> = {
     findInPage: 'Cari di halaman', print: 'Cetak', devTools: 'Alat Pengembang', newTab: 'Tab Baru', newAccount: 'Akun Baru', openExternal: 'Buka di luar', translate: 'Terjemahkan', summarize: 'Ringkas', cancel: 'Batal', copy: 'Salin', language: 'Bahasa',
   },
 };
+
+export { DICTIONARIES };
 
 const STORAGE_KEY = 'cyberdeck.lang';
 const listeners = new Set<() => void>();

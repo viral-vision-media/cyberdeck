@@ -1,6 +1,7 @@
-import 'dotenv/config';
+import './server/loadEnv.js';
 import express, { NextFunction, Request, RequestHandler, Response } from 'express';
 import compression from 'compression';
+import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import http from 'http';
@@ -10,11 +11,23 @@ import { fileURLToPath } from 'url';
 import * as cheerio from 'cheerio';
 import { MissionEngine } from './server/missionEngine.js';
 import { mountLiveProxy } from './server/liveProxy.js';
+import { ALLOWED_DNS_TYPES, DOMAIN_REGEX, assertPublicUrl, isPrivateOrReservedIp } from './server/ssrfGuard.js';
 import { initUpstream, closeUpstream, normalizeDohProvider, routingStatus } from './server/upstream.js';
 import { AI_MODEL, AI_THINKING_LEVEL, aiConfig, aiModelList, describeAiError, getGeminiClient, withTimeout } from './server/aiClient.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Release version: explicit override → npm-run variable → version written next to the bundle → fallback.
+function readBundledVersion(): string {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(__dirname, 'version.json'), 'utf8'));
+    return typeof parsed?.version === 'string' ? parsed.version : '';
+  } catch {
+    return '';
+  }
+}
+const APP_VERSION = (process.env.CYBERDECK_VERSION || process.env.npm_package_version || readBundledVersion() || '1.0.0').trim();
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
@@ -25,11 +38,9 @@ const ACCESS_TOKEN = (process.env.CYBERDECK_TOKEN || '').trim();
 // Mission data lives outside the build output so `npm run build` / `npm run clean` never delete it.
 const DATA_DIR = (process.env.CYBERDECK_DATA_DIR || path.join(os.homedir(), '.cyberdeck', 'server')).trim();
 
-// Strict hostname validation (prevents command/URL injection)
-const DOMAIN_REGEX = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
-const ALLOWED_DNS_TYPES = new Set(['A', 'AAAA', 'MX', 'TXT', 'NS', 'CNAME', 'CAA']);
 
-const BROWSER_UA_MAP: Record<string, string> = {
+// --- GhostShell user-agent profiles and ad-shield host list (shared by Lite and Live proxies) ---
+export const BROWSER_UA_MAP: Record<string, string> = {
   'Android Mobile':
     'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
   'iOS Safari':
@@ -55,92 +66,13 @@ const AD_HOST_SNIPPETS = [
   'scorecardresearch.com',
 ];
 
-const isBlockedAdUrl = (rawHref: string): boolean => {
+export const isBlockedAdUrl = (rawHref: string): boolean => {
   const lower = rawHref.toLowerCase();
   return AD_HOST_SNIPPETS.some((snippet) => lower.includes(snippet));
 };
 
 
 // Block loopback, private, link-local, multicast, and reserved IP ranges (SSRF protection)
-function isPrivateOrReservedIp(ip: string): boolean {
-  const family = net.isIP(ip);
-  if (family === 4) {
-    const parts = ip.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((p) => Number.isNaN(p) || p < 0 || p > 255)) return true;
-    const [a, b] = parts;
-    if (a === 0) return true; // 0.0.0.0/8
-    if (a === 10) return true; // 10.0.0.0/8
-    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
-    if (a === 127) return true; // 127.0.0.0/8 loopback
-    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / metadata
-    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-    if (a === 192 && b === 0 && parts[2] === 0) return true; // 192.0.0.0/24
-    if (a === 192 && b === 168) return true; // 192.168.0.0/16
-    if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
-    if (a >= 224) return true; // multicast & reserved
-    return false;
-  }
-  if (family === 6) {
-    const normalized = ip.toLowerCase();
-    if (normalized === '::' || normalized === '::1') return true;
-    if (normalized.startsWith('::ffff:')) {
-      return isPrivateOrReservedIp(normalized.slice(7));
-    }
-    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // fc00::/7 ULA
-    if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) {
-      return true; // fe80::/10 link-local
-    }
-    if (normalized.startsWith('ff')) return true; // multicast
-    return false;
-  }
-  return true;
-}
-
-async function assertPublicUrl(rawUrl: string, opts: { skipResolve?: boolean } = {}): Promise<URL> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error('Invalid URL format. Include https:// or http://.');
-  }
-
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Only http:// and https:// URLs are allowed.');
-  }
-
-  const hostname = parsed.hostname.toLowerCase();
-  if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
-    throw new Error('Local and internal hostnames cannot be inspected.');
-  }
-
-  // Strip IPv6 brackets if present
-  const bareHost = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
-
-  if (net.isIP(bareHost)) {
-    if (isPrivateOrReservedIp(bareHost)) {
-      throw new Error('Private, loopback, or reserved IP addresses are blocked.');
-    }
-    return parsed;
-  }
-
-  if (!DOMAIN_REGEX.test(bareHost)) {
-    throw new Error('Hostname must be a valid public domain name.');
-  }
-
-  // Proxy-routed requests (Tor / WARP) are resolved by the proxy, not locally.
-  if (opts.skipResolve) return parsed;
-  const resolved = await dns.lookup(bareHost, { all: true });
-  if (!resolved.length) {
-    throw new Error('Domain did not resolve to any IP address.');
-  }
-  for (const addr of resolved) {
-    if (isPrivateOrReservedIp(addr.address)) {
-      throw new Error('Domain resolves to a private or reserved address.');
-    }
-  }
-  return parsed;
-}
-
 const COPILOT_SYSTEM_INSTRUCTIONS: Record<string, string> = {
   summarize:
     'You are Neural Co-Pilot inside Cyberdeck, a sharp technical workspace. Summarize the provided text, transcript, or article into concise, scannable bullet points: Core Thesis, Key Takeaways (3-5), and Actionable Items. Keep prose crisp and direct.',
@@ -274,7 +206,7 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'cyberdeck',
-      version: process.env.npm_package_version || '1.0.0',
+      version: APP_VERSION,
       aiConfigured: Boolean(getGeminiClient()),
       model: AI_MODEL,
       authRequired: Boolean(ACCESS_TOKEN),
@@ -3112,7 +3044,7 @@ ${formattedSources}`;
   const isLoopback = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
   httpServer.listen(PORT, HOST, () => {
     const shown = HOST === '0.0.0.0' ? 'localhost' : HOST;
-    console.log(`Cyberdeck ${process.env.npm_package_version || '1.0.0'} listening on http://${shown}:${PORT} (bound ${HOST})`);
+    console.log(`Cyberdeck ${APP_VERSION} listening on http://${shown}:${PORT} (bound ${HOST})`);
     console.log(`  AI: ${getGeminiClient() ? `configured (${AI_MODEL})` : 'not configured — set GEMINI_API_KEY to enable Neural Co-Pilot and missions'}`);
     console.log(`  Routing: Tor ${routingStatus().tor ? 'configured' : 'not configured'}, WARP ${routingStatus().warp ? 'configured' : 'not configured'}, HTTP/2 upstream on`);
     console.log(`  Data: ${DATA_DIR}`);

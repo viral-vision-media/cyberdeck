@@ -103,7 +103,7 @@ export function parseSetCookie(header: string, requestUrl: URL): JarCookie | nul
         break;
     }
   }
-  if (maxAge !== null) cookie.expiresAt = Date.now() + Math.max(0, maxAge) * 1000;
+  if (maxAge !== null) cookie.expiresAt = maxAge > 0 ? Date.now() + maxAge * 1000 : 0; // Max-Age=0 => delete now
   else if (expires !== null) cookie.expiresAt = expires > 0 ? expires : 0; // 0 => delete
   return cookie;
 }
