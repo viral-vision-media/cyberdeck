@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-unzip cyberdeck-1.0.0-linux-x64.tar.gz && cd cyberdeck   # or git clone https://github.com/viral-vision-media/cyberdeck && cd cyberdeck
+tar -xzf cyberdeck-1.0.0-linux-x64.tar.gz && cd cyberdeck   # or git clone https://github.com/viral-vision-media/cyberdeck && cd cyberdeck
 ./install.sh
 cyberdeck
 ```

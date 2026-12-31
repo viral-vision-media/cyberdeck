@@ -18,7 +18,7 @@ Cyberdeck runs as a small Node.js server on your own machine (Linux PC, laptop, 
 
 ```bash
 # from a release tarball (https://github.com/viral-vision-media/cyberdeck/releases) or a git clone:
-unzip cyberdeck-1.0.0-linux-x64.tar.gz && cd cyberdeck   # or: git clone https://github.com/viral-vision-media/cyberdeck && cd cyberdeck
+tar -xzf cyberdeck-1.0.0-linux-x64.tar.gz && cd cyberdeck   # or: git clone https://github.com/viral-vision-media/cyberdeck && cd cyberdeck
 ./install.sh          # installs dependencies, builds, creates the `cyberdeck` launcher and a menu entry
 cyberdeck             # starts the server and opens http://127.0.0.1:3000
 ```
