@@ -8,9 +8,13 @@ import http from 'http';
 import dns from 'dns/promises';
 import net from 'net';
 import { fileURLToPath } from 'url';
+import { randomUUID } from 'crypto';
 import * as cheerio from 'cheerio';
 import { MissionEngine } from './server/missionEngine.js';
 import { mountLiveProxy } from './server/liveProxy.js';
+import { Mt5Bridge } from './server/trading/mt5Bridge.js';
+import { TradingEngine } from './server/trading/engine.js';
+import { mountTrading } from './server/trading/routes.js';
 import { ALLOWED_DNS_TYPES, DOMAIN_REGEX, assertPublicUrl, isPrivateOrReservedIp } from './server/ssrfGuard.js';
 import { initUpstream, closeUpstream, normalizeDohProvider, routingStatus } from './server/upstream.js';
 import { AI_MODEL, AI_THINKING_LEVEL, aiConfig, aiModelList, describeAiError, getGeminiClient, withTimeout } from './server/aiClient.js';
@@ -202,6 +206,23 @@ async function startServer() {
 
   app.use(express.json({ limit: '1mb' }));
 
+  // --- Trade Deck: local bridge for the MetaTrader 5 Expert Advisor + the trading engine ---
+  const mt5Host = (process.env.CYBERDECK_MT5_HOST || '127.0.0.1').trim();
+  const mt5Port = Number(process.env.CYBERDECK_MT5_PORT) || 7700;
+  // The EA must present this token. A random one is generated per server run when none is configured.
+  const mt5Token = (process.env.CYBERDECK_MT5_TOKEN || randomUUID().replace(/-/g, '')).trim();
+  const mt5Bridge = new Mt5Bridge();
+  const tradingEngine = new TradingEngine({ dataDir: path.join(DATA_DIR, 'trading'), bridge: mt5Bridge });
+  mountTrading(app, tradingEngine);
+  mt5Bridge
+    .listen(mt5Host, mt5Port, mt5Token)
+    .then(() => {
+      if (mt5Host !== '127.0.0.1' && mt5Host !== 'localhost' && mt5Host !== '::1') {
+        console.warn(`  WARNING: the MT5 bridge listens on ${mt5Host}; only do this on a trusted network (the EA token still protects it).`);
+      }
+    })
+    .catch((err: Error) => console.warn(`  MT5 bridge not listening: ${err.message} (Trade Deck paper mode still works)`));
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
@@ -211,6 +232,7 @@ async function startServer() {
       model: AI_MODEL,
       authRequired: Boolean(ACCESS_TOKEN),
       routing: routingStatus(),
+      mt5Bridge: mt5Bridge.status().listening ? `${mt5Host}:${mt5Port}` : null,
     });
   });
 
@@ -3059,6 +3081,8 @@ ${formattedSources}`;
     shuttingDown = true;
     console.log(`\n[server] ${signal} received — flushing missions and closing…`);
     missionEngine.flushToDisk();
+    tradingEngine.close();
+    void mt5Bridge.shutdown();
     httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 4000).unref();
   };

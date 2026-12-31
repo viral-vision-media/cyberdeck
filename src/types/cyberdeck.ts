@@ -10,7 +10,8 @@ export type ModuleId =
   | 'media'
   | 'netrunner'
   | 'field'
-  | 'blackout';
+  | 'blackout'
+  | 'tradedeck';
 
 export type UserAgentProfile = 'Android Mobile' | 'iOS Safari' | 'Linux Desktop' | 'Windows Desktop';
 export type RoutingMode = 'Direct' | 'WARP WireGuard' | 'Tor SOCKS5';
@@ -299,6 +300,6 @@ export interface ModuleDefinition {
   label: string;
   shortLabel: string;
   description: string;
-  group: 'Core' | 'Security' | 'Utilities';
+  group: 'Core' | 'Trading' | 'Security' | 'Utilities';
   shortcut: string;
 }

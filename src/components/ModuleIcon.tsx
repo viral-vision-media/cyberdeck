@@ -10,6 +10,7 @@ import {
   Shield,
   Table2,
   Terminal,
+  TrendingUp,
   Wrench,
 } from 'lucide-react';
 import type { ModuleId } from '../types/cyberdeck';
@@ -40,5 +41,7 @@ export function ModuleIcon({ id, className = 'w-4 h-4' }: { id: ModuleId; classN
       return <Activity className={className} />;
     case 'blackout':
       return <HardDrive className={className} />;
+    case 'tradedeck':
+      return <TrendingUp className={className} />;
   }
 }

@@ -41,11 +41,11 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
   const t = useT();
   const labelOf = (id: ModuleId) => t(id as I18nKey);
   const descriptionOf = (id: ModuleId) => t(`d_${id}` as I18nKey);
-  const groupLabel = (g: 'Core' | 'Security' | 'Utilities') => t(g.toLowerCase() as I18nKey);
+  const groupLabel = (g: 'Core' | 'Security' | 'Utilities' | 'Trading') => t(g.toLowerCase() as I18nKey);
   useEffect(() => {
     applyDocumentAttributes();
   }, []);
-  const groups: Array<'Core' | 'Security' | 'Utilities'> = ['Core', 'Security', 'Utilities'];
+  const groups: Array<'Core' | 'Security' | 'Utilities' | 'Trading'> = ['Core', 'Trading', 'Security', 'Utilities'];
 
   return (
     <div className="min-h-screen w-full flex deck-grid-bg text-[#E6EDF3]">

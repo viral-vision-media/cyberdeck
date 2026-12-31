@@ -97,6 +97,14 @@ export const MODULE_REGISTRY: ModuleDefinition[] = [
     group: 'Utilities',
     shortcut: '-',
   },
+  {
+    id: 'tradedeck',
+    label: 'Trade Deck',
+    shortLabel: 'Trade',
+    description: 'MT5 and paper trading with AI-reviewed technical analysis',
+    group: 'Trading',
+    shortcut: 't',
+  },
 ];
 
 export const MODULE_MAP = Object.fromEntries(MODULE_REGISTRY.map((m) => [m.id, m])) as Record<

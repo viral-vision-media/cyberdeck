@@ -19,6 +19,7 @@ const MediaRipperModule = lazy(() => import('./modules/MediaRipperModule').then(
 const NetrunnerModule = lazy(() => import('./modules/NetrunnerModule').then((m) => ({ default: m.NetrunnerModule })));
 const FieldHudModule = lazy(() => import('./modules/FieldHudModule').then((m) => ({ default: m.FieldHudModule })));
 const BlackoutCoreModule = lazy(() => import('./modules/BlackoutCoreModule').then((m) => ({ default: m.BlackoutCoreModule })));
+const TradeDeckModule = lazy(() => import('./modules/TradeDeckModule').then((m) => ({ default: m.TradeDeckModule })));
 
 function ModuleFallback() {
   const t = useT();
@@ -63,6 +64,8 @@ function CyberdeckWorkspace() {
         return <FieldHudModule />;
       case 'blackout':
         return <BlackoutCoreModule />;
+      case 'tradedeck':
+        return <TradeDeckModule />;
       default:
         return <BridgeDeckModule />;
     }

@@ -540,6 +540,7 @@ export function DeckProvider({ children }: { children: React.ReactNode }) {
       '9': 'media',
       '0': 'field',
       '-': 'blackout',
+      t: 'tradedeck',
     };
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
