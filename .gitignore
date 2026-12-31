@@ -1,10 +1,12 @@
 node_modules/
 build/
 dist/
+dist-release/
 coverage/
 .DS_Store
 *.log
-.env*
+.env
+.env.*
 !.env.example
 .cyberdeck/
-
+*.tsbuildinfo

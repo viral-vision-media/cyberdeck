@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, test, build (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Smoke-test the production server
+        run: |
+          PORT=3987 NODE_ENV=production node dist/server.mjs &
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:3987/api/health && break; sleep 0.25; done
+          curl -fsS http://127.0.0.1:3987/api/health | grep -q '"service":"cyberdeck"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3987/server.mjs)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3987/manifest.webmanifest)" = "200"
+
+  security:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm audit --audit-level=high || true

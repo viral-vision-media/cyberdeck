@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Cyberdeck — portable terminal workspace for Linux &amp; Android</title>
+<meta name="description" content="Self-hosted terminal workspace: multi-account container browser with JavaScript (GhostShell Live), encrypted vault, 2FA, DNS/header auditing, media pipeline builder and an AI co-pilot. Runs on Linux and Android (Termux). Open source, MIT." />
+<meta property="og:title" content="Cyberdeck — portable terminal workspace" />
+<meta property="og:description" content="Container browser, encrypted vault, 2FA, audits, media pipeline and AI co-pilot — self-hosted on Linux or Android." />
+<meta property="og:type" content="website" />
+<meta property="og:image" content="https://viral-vision-media.github.io/cyberdeck/img/ghostshell-live.jpg" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="theme-color" content="#06080B" />
+<link rel="icon" href="icon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<style>
+  :root{
+    --bg:#06080B; --bg2:#0A0E14; --panel:#0D1B2A; --panel2:#111C2B; --line:#1E2A3A; --line2:#243247;
+    --text:#E6EDF3; --muted:#94A3B8; --dim:#64748B; --accent:#22D3EE; --accent2:#0EA5E9; --ok:#34D399; --warn:#F59E0B;
+    --radius:14px; --mono:ui-monospace,SFMono-Regular,"JetBrains Mono",Menlo,Consolas,monospace;
+    --sans:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);line-height:1.6;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code,pre,kbd{font-family:var(--mono)}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+  .grid-bg{position:fixed;inset:0;z-index:-1;pointer-events:none;
+    background:
+      radial-gradient(900px 500px at 15% -10%,rgba(34,211,238,.14),transparent 60%),
+      radial-gradient(700px 400px at 90% 10%,rgba(14,165,233,.10),transparent 60%),
+      linear-gradient(rgba(34,211,238,.035) 1px,transparent 1px),
+      linear-gradient(90deg,rgba(34,211,238,.035) 1px,transparent 1px);
+    background-size:auto,auto,44px 44px,44px 44px}
+  /* header */
+  header{position:sticky;top:0;z-index:50;backdrop-filter:blur(12px);background:rgba(6,8,11,.78);border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;gap:28px;height:64px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px;color:var(--text);letter-spacing:.2px}
+  .brand:hover{text-decoration:none}
+  .brand svg{width:28px;height:28px}
+  .nav-links{display:flex;gap:22px;margin-left:auto;align-items:center}
+  .nav-links a{color:var(--muted);font-size:14px;font-weight:500}
+  .nav-links a:hover{color:var(--text);text-decoration:none}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:10px;font-weight:600;font-size:14px;border:1px solid transparent;cursor:pointer;transition:transform .15s,box-shadow .15s,background .15s}
+  .btn:hover{text-decoration:none;transform:translateY(-1px)}
+  .btn{white-space:nowrap}
+  .btn-primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#031018;box-shadow:0 8px 24px rgba(34,211,238,.25)}
+  .btn-ghost{background:transparent;color:var(--text);border-color:var(--line2)}
+  .btn-ghost:hover{border-color:var(--accent);color:var(--accent)}
+  .btn-sm{padding:8px 14px;font-size:13px}
+  /* hero */
+  .hero{padding:72px 0 40px;display:grid;grid-template-columns:1.05fr .95fr;gap:48px;align-items:center}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);border:1px solid rgba(34,211,238,.35);background:rgba(34,211,238,.08);padding:6px 12px;border-radius:999px;margin-bottom:18px}
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  h1{font-size:46px;line-height:1.1;margin:0 0 16px;letter-spacing:-.02em;font-weight:800}
+  h1 span{background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .lead{font-size:18px;color:var(--muted);margin:0 0 26px;max-width:560px}
+  .cta{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:22px}
+  .quick-facts{display:flex;gap:18px;flex-wrap:wrap;color:var(--dim);font-size:13px}
+  .quick-facts b{color:var(--text);font-weight:600}
+  .shot{border:1px solid var(--line2);border-radius:var(--radius);overflow:hidden;background:var(--panel);box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 0 1px rgba(34,211,238,.06)}
+  .shot-bar{display:flex;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--panel2)}
+  .shot-bar i{width:10px;height:10px;border-radius:50%;background:#334155;display:block}
+  .shot-bar i:first-child{background:#F87171}.shot-bar i:nth-child(2){background:#FBBF24}.shot-bar i:nth-child(3){background:#34D399}
+  .shot img{display:block;width:100%;height:auto}
+  .shot .cap{padding:10px 14px;font-size:12px;color:var(--dim);border-top:1px solid var(--line);font-family:var(--mono)}
+  /* sections */
+  section{padding:64px 0}
+  .sec-head{max-width:720px;margin-bottom:34px}
+  .sec-head h2{font-size:32px;margin:0 0 10px;letter-spacing:-.01em}
+  .sec-head p{color:var(--muted);margin:0;font-size:16px}
+  .kicker{color:var(--accent);font-weight:700;font-size:12px;letter-spacing:.12em;text-transform:uppercase;font-family:var(--mono);margin-bottom:8px}
+  /* quickstart */
+  .qs{background:var(--panel);border:1px solid var(--line2);border-radius:var(--radius);overflow:hidden}
+  .qs-tabs{display:flex;border-bottom:1px solid var(--line);background:var(--bg2)}
+  .qs-tab{padding:13px 20px;background:none;border:0;color:var(--muted);font-weight:600;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;font-family:var(--sans)}
+  .qs-tab[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--accent);background:var(--panel)}
+  .qs-panel{display:none;padding:18px 20px}
+  .qs-panel.active{display:block}
+  pre{margin:0;overflow:auto;font-size:13.5px;line-height:1.75;color:#D7E3F0;position:relative}
+  pre .c{color:var(--dim)}
+  pre .k{color:var(--accent)}
+  pre .s{color:var(--ok)}
+  .copy{position:absolute;top:8px;right:8px;background:var(--bg2);border:1px solid var(--line2);color:var(--muted);font-size:11px;padding:5px 9px;border-radius:7px;cursor:pointer;font-family:var(--sans)}
+  .copy:hover{color:var(--text);border-color:var(--accent)}
+  /* modules */
+  .mods{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .mod{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px 20px 18px;transition:border-color .15s,transform .15s}
+  .mod:hover{border-color:rgba(34,211,238,.5);transform:translateY(-2px)}
+  .mod h3{margin:0 0 6px;font-size:16px;display:flex;align-items:center;gap:10px}
+  .mod h3 svg{width:18px;height:18px;color:var(--accent);flex:none}
+  .mod p{margin:0;color:var(--muted);font-size:14px}
+  /* feature split */
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:44px;align-items:center}
+  .split.rev .txt{order:2}
+  .feat{list-style:none;padding:0;margin:18px 0 0;display:grid;gap:12px}
+  .feat li{display:flex;gap:12px;color:var(--muted);font-size:15px}
+  .feat li b{color:var(--text);font-weight:600}
+  .feat li svg{width:18px;height:18px;color:var(--accent);flex:none;margin-top:4px}
+  .pill{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:3px 8px;border-radius:6px;background:rgba(34,211,238,.12);color:var(--accent);border:1px solid rgba(34,211,238,.3);margin-right:6px}
+  .modes{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px}
+  .mode{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--muted)}
+  .mode b{display:block;color:var(--text);font-size:13px;margin-bottom:2px}
+  .mode.hl{border-color:rgba(34,211,238,.5);background:rgba(34,211,238,.06)}
+  .mode.hl b{color:var(--accent)}
+  /* langs */
+  .langs{display:flex;flex-wrap:wrap;gap:8px}
+  .lang{font-size:13px;padding:6px 12px;border-radius:999px;border:1px solid var(--line2);color:var(--muted);background:var(--panel)}
+  .lang.on{color:var(--accent);border-color:rgba(34,211,238,.45)}
+  /* security */
+  .sec-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .sec-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
+  .sec-card h3{margin:0 0 8px;font-size:15px}
+  .sec-card p{margin:0;color:var(--muted);font-size:14px}
+  .sec-card kbd{font-size:12px;color:var(--accent)}
+  /* download */
+  .dl{background:linear-gradient(180deg,rgba(34,211,238,.06),transparent 70%),var(--panel);border:1px solid var(--line2);border-radius:18px;padding:34px;display:grid;grid-template-columns:1.1fr .9fr;gap:36px;align-items:center}
+  .dl h2{margin:0 0 8px;font-size:28px}
+  .dl p{color:var(--muted);margin:0 0 18px}
+  .dl-list{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+  .dl-list li{display:flex;justify-content:space-between;gap:12px;align-items:center;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font-size:14px}
+  .dl-list span{color:var(--muted)}
+  .dl-list code{color:var(--accent);font-size:12px}
+  .req{font-size:13px;color:var(--dim);margin-top:14px}
+  /* faq / honest */
+  details{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:10px}
+  summary{cursor:pointer;font-weight:600;color:var(--text);list-style:none}
+  summary::-webkit-details-marker{display:none}
+  summary::before{content:"+";color:var(--accent);font-family:var(--mono);margin-right:10px;font-weight:700}
+  details[open] summary::before{content:"–"}
+  details p{color:var(--muted);margin:10px 0 0;font-size:14px}
+  footer{border-top:1px solid var(--line);padding:34px 0 44px;color:var(--dim);font-size:13px}
+  footer .wrap{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:center}
+  footer a{color:var(--muted);margin-left:16px}
+  /* responsive */
+  @media (max-width:980px){
+    .hero{grid-template-columns:1fr;padding-top:48px}
+    h1{font-size:38px}
+    .mods,.sec-grid{grid-template-columns:repeat(2,1fr)}
+    .split{grid-template-columns:1fr}
+    .split.rev .txt{order:0}
+    .dl{grid-template-columns:1fr;padding:24px}
+    .modes{grid-template-columns:repeat(2,1fr)}
+    .nav-links a:not(.btn){display:none}
+    .nav-links .btn-ghost{display:none}
+    .modes{grid-template-columns:repeat(2,1fr)}
+  }
+  @media (max-width:560px){
+    h1{font-size:32px}
+    .lead{font-size:16px}
+    .mods,.sec-grid{grid-template-columns:1fr}
+    section{padding:44px 0}
+  }
+</style>
+</head>
+<body>
+<div class="grid-bg" aria-hidden="true"></div>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="#">
+      <svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#0EA5E9"/></linearGradient></defs><rect x="16" y="16" width="480" height="480" rx="112" fill="#0D1B2A" stroke="url(#g)" stroke-width="14"/><rect x="96" y="262" width="320" height="132" rx="18" fill="#0A0E14" stroke="#22D3EE" stroke-width="10"/><path d="M136 300 L176 328 L136 356" fill="none" stroke="#22D3EE" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/><rect x="200" y="318" width="150" height="18" rx="9" fill="#22D3EE"/></svg>
+      Cyberdeck
+    </a>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#modules">Modules</a>
+      <a href="#browser">Browser</a>
+      <a href="#ai">AI</a>
+      <a href="#security">Security</a>
+      <a href="https://github.com/viral-vision-media/cyberdeck#readme" target="_blank" rel="noopener">Docs</a>
+      <a class="btn btn-ghost btn-sm" href="https://github.com/viral-vision-media/cyberdeck" target="_blank" rel="noopener">GitHub ↗</a>
+      <a class="btn btn-primary btn-sm" href="#download">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <!-- hero -->
+  <div class="wrap hero">
+    <div>
+      <span class="eyebrow"><span class="dot"></span>Open source · MIT · v1.0.0</span>
+      <h1>A portable terminal workspace, <span>self-hosted</span> on your machine.</h1>
+      <p class="lead">Multi-account container browsing with real JavaScript, an encrypted vault, 2FA codes, DNS and header auditing, a media pipeline builder and an AI co-pilot — in one app that runs on Linux and Android. Your data never leaves your device.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.0.0-linux-x64.tar.gz">⬇ Download for Linux</a>
+        <a class="btn btn-ghost" href="#download">Install on Android</a>
+        <a class="btn btn-ghost" href="https://github.com/viral-vision-media/cyberdeck" target="_blank" rel="noopener">View source</a>
+      </div>
+      <div class="quick-facts">
+        <span><b>12</b> modules</span>
+        <span><b>13</b> interface languages</span>
+        <span><b>Node.js 20+</b> · no database</span>
+        <span><b>localhost</b> by default</span>
+      </div>
+    </div>
+    <div class="shot">
+      <div class="shot-bar"><i></i><i></i><i></i></div>
+      <img src="img/ghostshell-live.jpg" width="1400" height="940" alt="GhostShell browser showing Wikipedia rendered with JavaScript in Live mode" loading="eager" />
+      <div class="cap">GhostShell · Live mode · Wikipedia with full JavaScript, sandboxed</div>
+    </div>
+  </div>
+
+  <!-- quick start -->
+  <section id="quickstart" style="padding-top:24px">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Quick start</div>
+        <h2>Three commands. No root. No cloud.</h2>
+        <p>Unpack, run the installer, type <code>cyberdeck</code>. The server starts on <code>127.0.0.1:3000</code> and opens in your browser.</p>
+      </div>
+      <div class="qs">
+        <div class="qs-tabs" role="tablist" aria-label="Platform">
+          <button class="qs-tab" role="tab" id="tab-linux" aria-selected="true" aria-controls="panel-linux">Linux</button>
+          <button class="qs-tab" role="tab" id="tab-android" aria-selected="false" aria-controls="panel-android">Android (Termux)</button>
+          <button class="qs-tab" role="tab" id="tab-git" aria-selected="false" aria-controls="panel-git">From source</button>
+        </div>
+        <div class="qs-panel active" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux">
+          <pre><button class="copy" data-copy="tar -xzf cyberdeck-1.0.0-linux-x64.tar.gz &amp;&amp; cd cyberdeck &amp;&amp; ./install.sh &amp;&amp; cyberdeck">Copy</button><span class="c"># 1. download the tarball from the Releases page</span>
+<span class="c"># 2. unpack, install, launch</span>
+tar -xzf cyberdeck-1.0.0-linux-x64.tar.gz <span class="k">&amp;&amp;</span> cd cyberdeck
+./install.sh            <span class="c"># installs deps, builds, creates the launcher + menu entry</span>
+cyberdeck               <span class="c"># starts the server and opens the workspace</span>
+
+<span class="c"># optional: run as an always-on systemd user service</span>
+./install.sh --service</pre>
+        </div>
+        <div class="qs-panel" id="panel-android" role="tabpanel" aria-labelledby="tab-android">
+          <pre><button class="copy" data-copy="pkg update &amp;&amp; pkg install -y git nodejs &#10;git clone https://github.com/viral-vision-media/cyberdeck &amp;&amp; cd cyberdeck &#10;bash install.sh &#10;cyberdeck">Copy</button><span class="c"># install Termux from F-Droid or GitHub first</span>
+pkg update <span class="k">&amp;&amp;</span> pkg install -y git nodejs
+git clone https://github.com/viral-vision-media/cyberdeck <span class="k">&amp;&amp;</span> cd cyberdeck
+bash install.sh         <span class="c"># Termux is detected automatically</span>
+cyberdeck               <span class="c"># opens http://127.0.0.1:3000</span>
+
+<span class="c"># then: Chrome menu → "Add to Home screen" for a full-screen app</span></pre>
+        </div>
+        <div class="qs-panel" id="panel-git" role="tabpanel" aria-labelledby="tab-git">
+          <pre><button class="copy" data-copy="git clone https://github.com/viral-vision-media/cyberdeck &amp;&amp; cd cyberdeck &#10;npm install &#10;npm run typecheck &amp;&amp; npm test &amp;&amp; npm run build &#10;npm start">Copy</button>git clone https://github.com/viral-vision-media/cyberdeck <span class="k">&amp;&amp;</span> cd cyberdeck
+npm install
+npm run typecheck <span class="k">&amp;&amp;</span> npm test <span class="k">&amp;&amp;</span> npm run build   <span class="c"># 23 tests</span>
+npm start               <span class="c"># production server from dist/</span>
+<span class="c"># development with hot reload: npm run dev</span></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- modules -->
+  <section id="modules">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Modules</div>
+        <h2>Twelve tools, one interface.</h2>
+        <p>Switch modules from the sidebar or <kbd>Ctrl K</kbd>. Everything is local; the only optional outbound service is the Gemini API for the AI features.</p>
+      </div>
+      <div class="mods">
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>Bridge Deck</h3><p>Tab matrix across every profile, automation macros, focus timer, scratchpad and system controls.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>GhostShell</h3><p>Multi-account container browser with Live (JavaScript), Lite, Reader and Links modes, ad shield, sessions and extensions.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2Zm0 0a2 2 0 0 0 2 2h13"/></svg>Research Lab</h3><p>Scraper, batch extractor, AI synthesis of several sources with citations, and trend feeds.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"/><circle cx="12" cy="12" r="3"/></svg>Neural Co-Pilot</h3><p>Streaming chat, summarizer, code helper, 4-lane parallel runner, agent planner with review-before-apply and long-running missions.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v16H4zM4 10h16M10 10v10"/></svg>Leads &amp; Sheets</h3><p>AI contact extraction from pasted text into an editable sheet; CSV and Markdown export.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg>Dev Forge</h3><p>JWT decoder, SHA/HMAC hashes, JSON and regex testers, chmod calculator, UUID and password generators.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Blackbox Vault</h3><p>AES-256-GCM encrypted logins, API keys, notes, recovery codes and TOTP 2FA codes. RAM-only mode, idle auto-lock.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Zm0 10 9-5M12 12 3 7m9 5v10"/></svg>Netrunner Suite</h3><p>DNS-over-HTTPS lookups, exit-IP and resolver race, HTTP header security audit, LAN map and a CyberShell terminal.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4h11v12H9zM4 8h11v12H4z"/></svg>Memory Bank</h3><p>20-slot clipboard memory. Secrets copied from the vault expire after 60 seconds and are never written to disk.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4v12a3 3 0 1 1-2-2.8M15 4l5 2-5 2"/></svg>Media Ripper</h3><p>yt-dlp / FFmpeg pipeline builder with copy-paste commands for Linux and Termux.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Field HUD</h3><p>Device telemetry, battery, network information, audio spectrum and camera snapshot.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2 12h3v8h14v-8h3L12 3Z"/></svg>Blackout Core</h3><p>Offline reference archive for Linux, Termux, networking and security, plus <code>.deck</code> workspace backups.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- browser -->
+  <section id="browser">
+    <div class="wrap split">
+      <div class="txt">
+        <div class="kicker">GhostShell</div>
+        <h2 style="font-size:32px;margin:0 0 10px">A browser that actually renders the modern web — sandboxed.</h2>
+        <p style="color:var(--muted);margin:0">Each profile is its own container with its own tabs, bookmarks, history and cookie jar on the server. Pages run inside an <b style="color:var(--text)">opaque-origin sandbox</b>: they can never read Cyberdeck's storage, your vault or its API.</p>
+        <div class="modes">
+          <div class="mode hl"><b>Live</b>JavaScript kept, everything proxied and rewritten</div>
+          <div class="mode"><b>Lite</b>Script-free rendering; readers for YouTube, Reddit, Bluesky</div>
+          <div class="mode"><b>Reader</b>Clean text, summarize and AI-translate (20 languages)</div>
+          <div class="mode"><b>Direct</b>The raw site, when it allows embedding</div>
+          <div class="mode"><b>Links</b>Every outbound link and heading</div>
+        </div>
+        <ul class="feat">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Modern sites work.</b> HTML, CSS, scripts, fonts, media, <code>fetch</code>, XHR and WebSockets are tunnelled through your local server; dynamically inserted scripts are rewritten on the fly.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Per-profile isolation.</b> Cookies are kept per profile in server memory only — logging in on one account never leaks into another.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>SSRF-guarded proxy.</b> Loopback, private, link-local and metadata addresses are refused; redirects are re-validated.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Real controls.</b> Ad shield, blocklist, per-site JavaScript blocking, user-agent per tab, DNS-over-HTTPS, optional Tor / WARP routing, zoom, page console.</span></li>
+        </ul>
+      </div>
+      <div class="shot">
+        <div class="shot-bar"><i></i><i></i><i></i></div>
+        <img src="img/bridge-deck.jpg" width="1400" height="940" alt="Bridge Deck module with the tab matrix across profiles" />
+        <div class="cap">Bridge Deck · tab matrix across all profiles</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AI -->
+  <section id="ai">
+    <div class="wrap split rev">
+      <div class="txt">
+        <div class="kicker">Neural Co-Pilot</div>
+        <h2 style="font-size:32px;margin:0 0 10px">An AI pipeline you can watch, steer and stop.</h2>
+        <p style="color:var(--muted);margin:0">Bring your own Gemini API key. Calls run on the server — the key never reaches the browser — and every response streams with a Cancel button and token counts.</p>
+        <ul class="feat">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Streaming chat, summarize, draft, briefing, code</b> — with 4-lane parallel runs.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Review before apply.</b> The planner proposes concrete in-app actions; nothing runs until you approve them, and high-impact ones are unchecked by default.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Long-running missions</b> with step and time budgets, disk checkpoints, live steering messages and a final report; they survive restarts.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Prompt-injection fencing.</b> Web content is wrapped as untrusted data, the model chain falls back automatically on overload, and every endpoint is rate-limited.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Answers in your language</b> — the interface ships in 13 languages with RTL support for Arabic.</span></li>
+        </ul>
+      </div>
+      <div class="shot">
+        <div class="shot-bar"><i></i><i></i><i></i></div>
+        <img src="img/copilot.jpg" width="1400" height="940" alt="Neural Co-Pilot module with the long-run mission launcher" />
+        <div class="cap">Neural Co-Pilot · long-run missions</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- languages -->
+  <section style="padding-top:8px">
+    <div class="wrap">
+      <div class="sec-head" style="margin-bottom:18px">
+        <div class="kicker">Languages</div>
+        <h2 style="font-size:26px">Use it in your language.</h2>
+      </div>
+      <div class="langs">
+        <span class="lang on">English</span><span class="lang">Español</span><span class="lang">Français</span><span class="lang">Deutsch</span><span class="lang">Português</span><span class="lang">Русский</span><span class="lang on">العربية (RTL)</span><span class="lang">हिन्दी</span><span class="lang">বাংলা</span><span class="lang">中文</span><span class="lang">日本語</span><span class="lang">한국어</span><span class="lang">Bahasa Indonesia</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- security -->
+  <section id="security">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Security</div>
+        <h2>Your data stays yours.</h2>
+        <p>Cyberdeck is a server on your own machine. There is no account, no telemetry and no hosted backend.</p>
+      </div>
+      <div class="sec-grid">
+        <div class="sec-card"><h3>Encrypted vault</h3><p>AES-256-GCM with PBKDF2-SHA256 (600,000 iterations), encrypted in your browser before anything is written to disk. The passphrase never leaves the page. RAM-only mode and idle auto-lock included.</p></div>
+        <div class="sec-card"><h3>Sandboxed browsing</h3><p>Proxied pages run in an opaque origin with a restrictive CSP. They cannot touch Cyberdeck's storage, the vault or the API — and upstream requests cannot reach private networks.</p></div>
+        <div class="sec-card"><h3>Safe by default</h3><p>Binds to <kbd>127.0.0.1</kbd>. To share on a LAN, set <kbd>HOST=0.0.0.0</kbd> <i>and</i> <kbd>CYBERDECK_TOKEN</kbd>; every API call then requires the token. Per-category rate limits are built in.</p></div>
+        <div class="sec-card"><h3>Secrets that expire</h3><p>Secrets copied from the vault are marked sensitive: they vanish from Memory Bank after 60 seconds and the clipboard is cleared when the browser allows it.</p></div>
+        <div class="sec-card"><h3>Installable app</h3><p>A PWA with a service worker: the interface starts instantly and works offline, while API calls are never cached. Full-screen on Android and desktop.</p></div>
+        <div class="sec-card"><h3>Tested in CI</h3><p>Typecheck, 23 automated tests, production build and a server smoke test run on Node 20, 22 and 24 for every change. Security reports are private — see <a href="https://github.com/viral-vision-media/cyberdeck/blob/main/SECURITY.md">SECURITY.md</a>.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- download -->
+  <section id="download" style="padding-top:20px">
+    <div class="wrap">
+      <div class="dl">
+        <div>
+          <div class="kicker">Download</div>
+          <h2>Get Cyberdeck 1.0.0</h2>
+          <p>One tarball for Linux and Android (Termux). The prebuilt bundle includes everything except Node.js itself, which the installer adds when missing.</p>
+          <div class="cta" style="margin-bottom:0">
+            <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.0.0-linux-x64.tar.gz">⬇ cyberdeck-1.0.0-linux-x64.tar.gz</a>
+            <a class="btn btn-ghost" href="https://github.com/viral-vision-media/cyberdeck/releases" target="_blank" rel="noopener">All releases</a>
+          </div>
+          <div class="req">Requires Node.js 20+ and a modern browser. ~1 MB download. MIT licensed.</div>
+        </div>
+        <ul class="dl-list">
+          <li><span>Release tarball</span><code>releases/latest/download/…tar.gz</code></li>
+          <li><span>Checksum</span><code>…tar.gz.sha256</code></li>
+          <li><span>Source code</span><a href="https://github.com/viral-vision-media/cyberdeck/archive/refs/tags/v1.0.0.zip" target="_blank" rel="noopener">v1.0.0.zip</a></li>
+          <li><span>Documentation</span><a href="https://github.com/viral-vision-media/cyberdeck#readme" target="_blank" rel="noopener">README · Linux · Android · Browser</a></li>
+          <li><span>Report an issue</span><a href="https://github.com/viral-vision-media/cyberdeck/issues" target="_blank" rel="noopener">GitHub Issues</a></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- honest limitations -->
+  <section style="padding-top:20px">
+    <div class="wrap">
+      <div class="sec-head" style="margin-bottom:20px">
+        <div class="kicker">Straight talk</div>
+        <h2 style="font-size:26px">What it does not do</h2>
+      </div>
+      <details open><summary>Can the browser open every website?</summary><p>Most, but not all. Sites with aggressive bot protection or that check their own top-level address bar — X/Twitter, Instagram, ChatGPT, YouTube's app shell, Reddit — do not render in Live mode. GhostShell falls back to script-free readers for those, or you open them in your normal browser. This is a deliberate security boundary, not a bug.</p></details>
+      <details><summary>Is there a native Android app?</summary><p>No. On Android, Cyberdeck runs as a small server inside Termux and you install it as a full-screen web app ("Add to Home screen"). That keeps one code base and your data on the device.</p></details>
+      <details><summary>Do logins persist in the container browser?</summary><p>During a server session, yes, per profile. Cookies are kept in memory only and are cleared when the server restarts — by design, so nothing sensitive is written to disk.</p></details>
+      <details><summary>Does Tor / WARP routing work out of the box?</summary><p>Only if you run a Tor SOCKS5 proxy or WARP in proxy mode on the same machine and point <code>TOR_PROXY</code> or <code>WARP_PROXY</code> at it. Cyberdeck does not implement those protocols itself.</p></details>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>© 2026 viral-vision-media · <a href="https://github.com/viral-vision-media/cyberdeck/blob/main/LICENSE">MIT License</a></div>
+    <div>
+      <a href="https://github.com/viral-vision-media/cyberdeck">GitHub</a>
+      <a href="https://github.com/viral-vision-media/cyberdeck/releases">Releases</a>
+      <a href="https://github.com/viral-vision-media/cyberdeck/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/viral-vision-media/cyberdeck/blob/main/SECURITY.md">Security</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+  (function(){
+    // platform tabs
+    var tabs = document.querySelectorAll('.qs-tab');
+    tabs.forEach(function(t){
+      t.addEventListener('click', function(){
+        tabs.forEach(function(x){ x.setAttribute('aria-selected','false'); document.getElementById(x.getAttribute('aria-controls')).classList.remove('active'); });
+        t.setAttribute('aria-selected','true');
+        document.getElementById(t.getAttribute('aria-controls')).classList.add('active');
+      });
+    });
+    // copy buttons
+    document.querySelectorAll('.copy').forEach(function(b){
+      b.addEventListener('click', function(){
+        var txt = b.getAttribute('data-copy');
+        var done = function(){ b.textContent='Copied'; setTimeout(function(){ b.textContent='Copy'; },1500); };
+        if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(txt).then(done, done); else done();
+      });
+    });
+  })();
+</script>
+</body>
+</html>

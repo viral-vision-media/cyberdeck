@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    name: Build release tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Pack (prebuilt dist + runtime install)
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p pack/cyberdeck
+          cp -r dist docs package.json package-lock.json install.sh README.md LICENSE CHANGELOG.md SECURITY.md CONTRIBUTING.md pack/cyberdeck/
+          cat > pack/cyberdeck/START-HERE.txt <<EOF
+          Cyberdeck $VERSION (Linux / Android Termux)
+          1. cd cyberdeck && ./install.sh        # installs runtime deps, creates the launcher
+          2. cyberdeck                           # starts the server and opens the workspace
+          Add GEMINI_API_KEY in ~/.cyberdeck/env to enable the AI features.
+          EOF
+          tar -czf "cyberdeck-${VERSION}-linux-x64.tar.gz" -C pack cyberdeck
+          sha256sum "cyberdeck-${VERSION}-linux-x64.tar.gz" > "cyberdeck-${VERSION}-linux-x64.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyberdeck-tarball
+          path: |
+            cyberdeck-*-linux-x64.tar.gz
+            cyberdeck-*-linux-x64.tar.gz.sha256
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            cyberdeck-*-linux-x64.tar.gz
+            cyberdeck-*-linux-x64.tar.gz.sha256
+          generate_release_notes: true
+
+  pages:
+    name: Publish homepage (GitHub Pages)
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deployment
+        uses: actions/deploy-pages@v4
