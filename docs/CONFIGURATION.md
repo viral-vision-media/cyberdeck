@@ -20,6 +20,10 @@ All variables can be set in `~/.cyberdeck/env` (loaded by the launcher and the s
 | `CYBERDECK_RATE_BROWSER` | `2400` | Proxy requests per minute per client |
 | `CYBERDECK_RATE_API` | `240` | Other API requests per minute per client |
 | `NODE_ENV` | `development` | `production` serves the built app (what the launcher uses) |
+| `CYBERDECK_MT5_HOST` | `127.0.0.1` | Address of the Trade Deck socket for the MetaTrader 5 Expert Advisor |
+| `CYBERDECK_MT5_PORT` | `7700` | Trade Deck bridge port |
+| `CYBERDECK_MT5_TOKEN` | random | Shared secret the EA must present (shown in Trade Deck → Connection) |
+| `CYBERDECK_PUBLIC_DATA_URL` | `https://api.binance.com` | Public market data for the paper broker |
 
 ## Reverse proxy (HTTPS)
 

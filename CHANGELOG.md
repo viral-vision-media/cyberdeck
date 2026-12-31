@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0 — 2026-12-31
+
+### Trade Deck (new module)
+- MetaTrader 5 bridge through a shipped Expert Advisor (`mql5/CyberdeckBridge.mq5`): account, symbols, candles, ticks, positions, market orders with mandatory stops, modify, close, close-all, fill events and heartbeats
+- Technical analysis (EMA, RSI, MACD, ADX, ATR, Bollinger, Stochastic, VWAP, swing levels, daily pivots, candlestick patterns) and four strategies with reasons, stops and targets
+- Risk engine: sizing by risk %, daily-loss and drawdown halts, break-even and ATR trailing stops, cooldown after losses, spread filter, real-money lock with a confirmation phrase
+- Autonomous agent loop with journal, paper broker on live public crypto prices, backtester with equity curve and statistics, CSV export
+- AI chart review with Gemini vision (advisor or required mode)
+
+### Browser
+- Fill a saved login from the Blackbox Vault into a Live page (domain-checked), find in page for Live pages
+
+### Platform
+- Dependency-free PNG chart renderer for the vision-model review; 29 new tests (52 total)
+
 ## 1.0.0 — 2026-12-31
 
 First production-ready release. Highlights over the initial commit:

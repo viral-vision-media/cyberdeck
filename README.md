@@ -68,6 +68,7 @@ Restart with `cyberdeck`. Everything else works without a key.
 | **Memory Bank** | 20-slot clipboard memory; secrets copied from the vault expire after 60 seconds and are never written to disk |
 | **Media Ripper** | yt-dlp / FFmpeg pipeline builder for Linux and Termux (copy-paste commands) |
 | **Field HUD** | Device telemetry, battery, network, audio spectrum, camera snapshot |
+| **Trade Deck** | MetaTrader 5 and paper trading: candlestick charts, full technical analysis, four strategies, risk-managed orders with mandatory stops, an autonomous agent with daily-loss/drawdown halts, backtesting, trade journal and an AI chart review (Gemini vision) — demo-first, real money locked by default. See [docs/TRADING.md](docs/TRADING.md) |
 | **Blackout Core** | Offline reference archive (Linux, Termux, networking, security) and `.deck` workspace backups |
 
 The interface is available in 13 languages (English, Español, Français, Deutsch, Português, Русский, العربية with RTL, हिन्दी, বাংলা, 中文, 日本語, 한국어, Bahasa Indonesia), and the AI answers in the language you pick.
@@ -86,6 +87,20 @@ Security model: proxied pages run in an **opaque-origin sandbox** (iframe `sandb
 
 ---
 
+## Trade Deck: trading with MetaTrader 5
+
+Trade Deck connects Cyberdeck to your MetaTrader 5 terminal through an Expert Advisor that ships with the repo (`mql5/CyberdeckBridge.mq5`) — MetaTrader's own, officially supported automation mechanism. On top of it sits a risk-first trading engine:
+
+- **Technical analysis** on every completed candle: EMA, RSI, MACD, ADX, ATR, Bollinger, Stochastic, VWAP, swing support/resistance, daily pivots and candlestick patterns.
+- **Four strategies** (Confluence, Trend Rider, Range Reversal, Breakout Hunter), each explaining its reasons, stop and targets.
+- **Risk management enforced by the server**: stop-loss on every order, position sizing by risk %, daily-loss and drawdown halts, break-even and trailing stops, cooldown after losses.
+- **Autonomous agent** you start and stop with one click; it decides once per candle and journals every trade *and* every skipped trade with the reason.
+- **AI chart review** with Gemini's vision model as an advisor or a required second opinion.
+- **Backtesting** with equity curve, win rate, profit factor, expectancy and drawdown; a trade journal with CSV export.
+- **Paper broker** with live public crypto prices for testing without an account. **Real-money accounts stay locked** until you explicitly unlock them for a session.
+
+No strategy wins every trade — the module is built to keep losses small and measurable. Setup guide and honest limits: [docs/TRADING.md](docs/TRADING.md).
+
 ## Configuration
 
 All settings live in `~/.cyberdeck/env` (created by the installer) or environment variables:
@@ -100,6 +115,7 @@ All settings live in `~/.cyberdeck/env` (created by the installer) or environmen
 | `TOR_PROXY` (e.g. `socks5://127.0.0.1:9050`) | Makes the **Tor SOCKS5** profile routing real |
 | `WARP_PROXY` (e.g. `socks5://127.0.0.1:40000`) | Makes the **WARP WireGuard** profile routing real (`warp-cli mode proxy`) |
 | `DOH_PROVIDER` (`cloudflare` \| `google` \| `quad9` \| `adguard` \| URL) | The server resolves names over DNS-over-HTTPS |
+| `CYBERDECK_MT5_HOST`, `CYBERDECK_MT5_PORT` (default `127.0.0.1:7700`), `CYBERDECK_MT5_TOKEN` | Local socket the MetaTrader 5 Expert Advisor connects to; the token is generated per start when not set |
 
 More: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
@@ -116,6 +132,7 @@ More: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - Live mode cannot defeat sites that use aggressive bot protection or check their own top-level origin (X/Twitter, Instagram, ChatGPT, YouTube's app shell, Reddit). Those fall back to Lite renderers, Reader, or opening externally.
 - Logging into accounts inside Live mode works for many sites but cookies are kept in memory only (lost on server restart) and are not synced with your real browser.
 - "WARP WireGuard" routing requires a running WARP proxy; Cyberdeck does not implement the WireGuard protocol itself.
+- Trade Deck's MetaTrader Expert Advisor was tested against a protocol-accurate simulator, not compiled in MetaEditor during development; compile it in MetaEditor (F7) and report any message. No strategy or AI review can guarantee profitable trades.
 - The Android experience is a Termux-hosted server plus an installable web app — there is no native APK.
 
 ## Development
@@ -127,7 +144,7 @@ npm run typecheck && npm test && npm run build
 npm start            # production server from dist/
 ```
 
-Architecture: Express + Vite/React 19 + TypeScript. Server code in `server.ts` and `server/` (Live proxy, cookie jars, upstream networking, AI client, mission engine, SSRF guard). Tests use Node's built-in test runner (`tests/`). Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Architecture: Express + Vite/React 19 + TypeScript (trading engine in `server/trading/`, pure functions with 29 dedicated tests). Server code in `server.ts` and `server/` (Live proxy, cookie jars, upstream networking, AI client, mission engine, SSRF guard). Tests use Node's built-in test runner (`tests/`). Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

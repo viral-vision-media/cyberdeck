@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Cyberdeck — portable terminal workspace for Linux &amp; Android</title>
-<meta name="description" content="Self-hosted terminal workspace: multi-account container browser with JavaScript (GhostShell Live), encrypted vault, 2FA, DNS/header auditing, media pipeline builder and an AI co-pilot. Runs on Linux and Android (Termux). Open source, MIT." />
+<meta name="description" content="Self-hosted terminal workspace: multi-account container browser with JavaScript (GhostShell Live), encrypted vault, 2FA, DNS/header auditing, media pipeline builder, AI co-pilot and a MetaTrader 5 trading deck with an AI agent. Runs on Linux and Android (Termux). Open source, MIT.">
 <meta property="og:title" content="Cyberdeck — portable terminal workspace" />
 <meta property="og:description" content="Container browser, encrypted vault, 2FA, audits, media pipeline and AI co-pilot — self-hosted on Linux or Android." />
 <meta property="og:type" content="website" />
@@ -181,16 +181,16 @@
   <!-- hero -->
   <div class="wrap hero">
     <div>
-      <span class="eyebrow"><span class="dot"></span>Open source · MIT · v1.0.0</span>
+      <span class="eyebrow"><span class="dot"></span>Open source · MIT · v1.1.0</span>
       <h1>A portable terminal workspace, <span>self-hosted</span> on your machine.</h1>
-      <p class="lead">Multi-account container browsing with real JavaScript, an encrypted vault, 2FA codes, DNS and header auditing, a media pipeline builder and an AI co-pilot — in one app that runs on Linux and Android. Your data never leaves your device.</p>
+      <p class="lead">Multi-account container browsing with real JavaScript, an encrypted vault, 2FA codes, DNS and header auditing, a media pipeline builder, an AI co-pilot and a risk-managed MetaTrader 5 trading deck — in one app that runs on Linux and Android. Your data never leaves your device.</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.0.0-linux-x64.tar.gz">⬇ Download for Linux</a>
+        <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.1.0-linux-x64.tar.gz">⬇ Download for Linux</a>
         <a class="btn btn-ghost" href="#download">Install on Android</a>
         <a class="btn btn-ghost" href="https://github.com/viral-vision-media/cyberdeck" target="_blank" rel="noopener">View source</a>
       </div>
       <div class="quick-facts">
-        <span><b>12</b> modules</span>
+        <span><b>13</b> modules</span>
         <span><b>13</b> interface languages</span>
         <span><b>Node.js 20+</b> · no database</span>
         <span><b>localhost</b> by default</span>
@@ -218,9 +218,9 @@
           <button class="qs-tab" role="tab" id="tab-git" aria-selected="false" aria-controls="panel-git">From source</button>
         </div>
         <div class="qs-panel active" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux">
-          <pre><button class="copy" data-copy="tar -xzf cyberdeck-1.0.0-linux-x64.tar.gz &amp;&amp; cd cyberdeck &amp;&amp; ./install.sh &amp;&amp; cyberdeck">Copy</button><span class="c"># 1. download the tarball from the Releases page</span>
+          <pre><button class="copy" data-copy="tar -xzf cyberdeck-1.1.0-linux-x64.tar.gz &amp;&amp; cd cyberdeck &amp;&amp; ./install.sh &amp;&amp; cyberdeck">Copy</button><span class="c"># 1. download the tarball from the Releases page</span>
 <span class="c"># 2. unpack, install, launch</span>
-tar -xzf cyberdeck-1.0.0-linux-x64.tar.gz <span class="k">&amp;&amp;</span> cd cyberdeck
+tar -xzf cyberdeck-1.1.0-linux-x64.tar.gz <span class="k">&amp;&amp;</span> cd cyberdeck
 ./install.sh            <span class="c"># installs deps, builds, creates the launcher + menu entry</span>
 cyberdeck               <span class="c"># starts the server and opens the workspace</span>
 
@@ -239,7 +239,7 @@ cyberdeck               <span class="c"># opens http://127.0.0.1:3000</span>
         <div class="qs-panel" id="panel-git" role="tabpanel" aria-labelledby="tab-git">
           <pre><button class="copy" data-copy="git clone https://github.com/viral-vision-media/cyberdeck &amp;&amp; cd cyberdeck &#10;npm install &#10;npm run typecheck &amp;&amp; npm test &amp;&amp; npm run build &#10;npm start">Copy</button>git clone https://github.com/viral-vision-media/cyberdeck <span class="k">&amp;&amp;</span> cd cyberdeck
 npm install
-npm run typecheck <span class="k">&amp;&amp;</span> npm test <span class="k">&amp;&amp;</span> npm run build   <span class="c"># 23 tests</span>
+npm run typecheck <span class="k">&amp;&amp;</span> npm test <span class="k">&amp;&amp;</span> npm run build   <span class="c"># 52 tests</span>
 npm start               <span class="c"># production server from dist/</span>
 <span class="c"># development with hot reload: npm run dev</span></pre>
         </div>
@@ -252,7 +252,7 @@ npm start               <span class="c"># production server from dist/</span>
     <div class="wrap">
       <div class="sec-head">
         <div class="kicker">Modules</div>
-        <h2>Twelve tools, one interface.</h2>
+        <h2>Thirteen tools, one interface.</h2>
         <p>Switch modules from the sidebar or <kbd>Ctrl K</kbd>. Everything is local; the only optional outbound service is the Gemini API for the AI features.</p>
       </div>
       <div class="mods">
@@ -267,6 +267,7 @@ npm start               <span class="c"># production server from dist/</span>
         <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4h11v12H9zM4 8h11v12H4z"/></svg>Memory Bank</h3><p>20-slot clipboard memory. Secrets copied from the vault expire after 60 seconds and are never written to disk.</p></div>
         <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4v12a3 3 0 1 1-2-2.8M15 4l5 2-5 2"/></svg>Media Ripper</h3><p>yt-dlp / FFmpeg pipeline builder with copy-paste commands for Linux and Termux.</p></div>
         <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Field HUD</h3><p>Device telemetry, battery, network information, audio spectrum and camera snapshot.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>Trade Deck</h3><p>MetaTrader 5 and paper trading: charts, technical analysis, risk-managed orders with mandatory stops, an autonomous agent, backtests and an AI chart review.</p></div>
         <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2 12h3v8h14v-8h3L12 3Z"/></svg>Blackout Core</h3><p>Offline reference archive for Linux, Termux, networking and security, plus <code>.deck</code> workspace backups.</p></div>
       </div>
     </div>
@@ -324,6 +325,29 @@ npm start               <span class="c"># production server from dist/</span>
     </div>
   </section>
 
+  <!-- trading -->
+  <section id="trading">
+    <div class="wrap split">
+      <div class="txt">
+        <div class="kicker">Trade Deck</div>
+        <h2 style="font-size:32px;margin:0 0 10px">Trading with MetaTrader 5 — risk first, demo first.</h2>
+        <p style="color:var(--muted);margin:0">Trade Deck connects to your MetaTrader 5 terminal through an Expert Advisor that ships with Cyberdeck — MetaTrader's own automation mechanism. On top of it sits a risk-first engine, not a get-rich-quick button.</p>
+        <ul class="feat">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Full technical analysis</b> — EMA, RSI, MACD, ADX, ATR, Bollinger, Stochastic, VWAP, support/resistance, daily pivots and candlestick patterns, with four strategies that explain every signal.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Risk rules the server enforces:</b> a stop-loss on every order, sizing by risk percentage, daily-loss and drawdown halts, break-even and trailing stops.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>An autonomous agent</b> that decides once per candle and journals every trade and every skipped trade — plus backtests, a trade journal and an AI chart review with Gemini's vision model.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Demo by default:</b> a built-in paper broker on live prices, and real-money accounts stay locked until you unlock them for a session.</span></li>
+        </ul>
+        <p style="color:var(--dim);font-size:13px;margin:14px 0 0">No strategy wins every trade. Trade Deck keeps losses small and measurable; it cannot promise profit and is not financial advice.</p>
+      </div>
+      <div class="shot">
+        <div class="shot-bar"><i></i><i></i><i></i></div>
+        <img src="img/tradedeck.jpg" width="1440" height="900" alt="Trade Deck module with a candlestick chart, strategy signals and risk settings" loading="lazy" />
+        <div class="cap">Trade Deck · chart, analysis and agent controls</div>
+      </div>
+    </div>
+  </section>
+
   <!-- languages -->
   <section style="padding-top:8px">
     <div class="wrap">
@@ -351,7 +375,7 @@ npm start               <span class="c"># production server from dist/</span>
         <div class="sec-card"><h3>Safe by default</h3><p>Binds to <kbd>127.0.0.1</kbd>. To share on a LAN, set <kbd>HOST=0.0.0.0</kbd> <i>and</i> <kbd>CYBERDECK_TOKEN</kbd>; every API call then requires the token. Per-category rate limits are built in.</p></div>
         <div class="sec-card"><h3>Secrets that expire</h3><p>Secrets copied from the vault are marked sensitive: they vanish from Memory Bank after 60 seconds and the clipboard is cleared when the browser allows it.</p></div>
         <div class="sec-card"><h3>Installable app</h3><p>A PWA with a service worker: the interface starts instantly and works offline, while API calls are never cached. Full-screen on Android and desktop.</p></div>
-        <div class="sec-card"><h3>Tested in CI</h3><p>Typecheck, 23 automated tests, production build and a server smoke test run on Node 20, 22 and 24 for every change. Security reports are private — see <a href="https://github.com/viral-vision-media/cyberdeck/blob/main/SECURITY.md">SECURITY.md</a>.</p></div>
+        <div class="sec-card"><h3>Tested in CI</h3><p>Typecheck, 52 automated tests, production build and a server smoke test run on Node 20, 22 and 24 for every change. Security reports are private — see <a href="https://github.com/viral-vision-media/cyberdeck/blob/main/SECURITY.md">SECURITY.md</a>.</p></div>
       </div>
     </div>
   </section>
@@ -362,10 +386,10 @@ npm start               <span class="c"># production server from dist/</span>
       <div class="dl">
         <div>
           <div class="kicker">Download</div>
-          <h2>Get Cyberdeck 1.0.0</h2>
+          <h2>Get Cyberdeck 1.1.0</h2>
           <p>One tarball for Linux and Android (Termux). The prebuilt bundle includes everything except Node.js itself, which the installer adds when missing.</p>
           <div class="cta" style="margin-bottom:0">
-            <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.0.0-linux-x64.tar.gz">⬇ cyberdeck-1.0.0-linux-x64.tar.gz</a>
+            <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.1.0-linux-x64.tar.gz">⬇ cyberdeck-1.1.0-linux-x64.tar.gz</a>
             <a class="btn btn-ghost" href="https://github.com/viral-vision-media/cyberdeck/releases" target="_blank" rel="noopener">All releases</a>
           </div>
           <div class="req">Requires Node.js 20+ and a modern browser. ~1 MB download. MIT licensed.</div>
@@ -373,7 +397,7 @@ npm start               <span class="c"># production server from dist/</span>
         <ul class="dl-list">
           <li><span>Release tarball</span><code>releases/latest/download/…tar.gz</code></li>
           <li><span>Checksum</span><code>…tar.gz.sha256</code></li>
-          <li><span>Source code</span><a href="https://github.com/viral-vision-media/cyberdeck/archive/refs/tags/v1.0.0.zip" target="_blank" rel="noopener">v1.0.0.zip</a></li>
+          <li><span>Source code</span><a href="https://github.com/viral-vision-media/cyberdeck/archive/refs/tags/v1.1.0.zip" target="_blank" rel="noopener">v1.1.0.zip</a></li>
           <li><span>Documentation</span><a href="https://github.com/viral-vision-media/cyberdeck#readme" target="_blank" rel="noopener">README · Linux · Android · Browser</a></li>
           <li><span>Report an issue</span><a href="https://github.com/viral-vision-media/cyberdeck/issues" target="_blank" rel="noopener">GitHub Issues</a></li>
         </ul>
@@ -389,6 +413,7 @@ npm start               <span class="c"># production server from dist/</span>
         <h2 style="font-size:26px">What it does not do</h2>
       </div>
       <details open><summary>Can the browser open every website?</summary><p>Most, but not all. Sites with aggressive bot protection or that check their own top-level address bar — X/Twitter, Instagram, ChatGPT, YouTube's app shell, Reddit — do not render in Live mode. GhostShell falls back to script-free readers for those, or you open them in your normal browser. This is a deliberate security boundary, not a bug.</p></details>
+      <details><summary>Does the trading agent always win?</summary><p>No, and nothing honest can promise that. Backtests on real data show the trend strategy slightly ahead on some samples and the others behind; that is normal. What Trade Deck guarantees is discipline — stops on every order, fixed risk per trade and automatic halts — which is what keeps a trader in the game. Start on the paper broker or a demo account.</p></details>
       <details><summary>Is there a native Android app?</summary><p>No. On Android, Cyberdeck runs as a small server inside Termux and you install it as a full-screen web app ("Add to Home screen"). That keeps one code base and your data on the device.</p></details>
       <details><summary>Do logins persist in the container browser?</summary><p>During a server session, yes, per profile. Cookies are kept in memory only and are cleared when the server restarts — by design, so nothing sensitive is written to disk.</p></details>
       <details><summary>Does Tor / WARP routing work out of the box?</summary><p>Only if you run a Tor SOCKS5 proxy or WARP in proxy mode on the same machine and point <code>TOR_PROXY</code> or <code>WARP_PROXY</code> at it. Cyberdeck does not implement those protocols itself.</p></details>
