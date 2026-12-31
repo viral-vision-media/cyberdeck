@@ -183,10 +183,13 @@ export function executeUnifiedAgentActions(
     if (act.type === 'add_extension') {
       const kind = act.format === 'userscript' ? 'userscript' : 'css';
       if (!act.content.trim()) return { ...act, status: 'skipped', detail: 'Empty extension code' };
+      const pattern = String(act.url || '*').trim();
+      const patternOk = pattern === '*' || /^\*\.[a-z0-9.-]+$/i.test(pattern) || /^https?:\/\/[^\s]+$/.test(pattern) || /^[a-z0-9.-]+\/\*?$/i.test(pattern);
+      if (!patternOk) return { ...act, status: 'skipped', detail: `Rejected unsafe match pattern "${pattern.slice(0, 60)}"` };
       handlers.addExtension({
         name: act.title || 'Agent Rule',
         description: act.query || 'Added by Co-Pilot Agent',
-        matchPattern: act.url || '*',
+        matchPattern: pattern,
         kind,
         code: act.content,
         enabled: true,

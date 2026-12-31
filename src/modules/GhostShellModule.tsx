@@ -1,8 +1,8 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Zap,
-  Cookie,
+  Languages,
   ArrowRight,
   Bookmark,
   BookOpen,
@@ -49,7 +49,9 @@ import {
 } from '../components/BrowserExtras';
 import { LiveFrame } from '../components/LiveFrame';
 import { useDeck } from '../context/DeckContext';
-import { apiFetch, withToken } from '../lib/api';
+import { apiFetch, readError, withToken } from '../lib/api';
+import { streamChat } from '../lib/aiStream';
+import { getLanguage, useT } from '../lib/i18n';
 import { generateTotp } from '../lib/crypto';
 import { getEngineBridge, getSearchUrl } from '../lib/engineBridge';
 import { checkUrlSafety, sanitizeHttpUrl } from '../lib/safety';
@@ -78,6 +80,7 @@ interface LoadedPage {
 }
 
 export function GhostShellModule() {
+  const t = useT();
   const {
     containers,
     addContainer,
@@ -254,6 +257,31 @@ export function GhostShellModule() {
   const [aiOutput, setAiOutput] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState('');
+  const aiAbortRef = useRef<AbortController | null>(null);
+  // Reader translation (server-side AI)
+  const [translatedText, setTranslatedText] = useState<string | null>(null);
+  const [translating, setTranslating] = useState(false);
+  const [translateTarget, setTranslateTarget] = useState('English');
+  useEffect(() => () => aiAbortRef.current?.abort(), []);
+  const handleTranslate = async () => {
+    if (!activeLoadedPage || translating) return;
+    setTranslating(true);
+    setAiError('');
+    try {
+      const resp = await apiFetch('/api/ai/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: activeLoadedPage.text.slice(0, 12000), target: translateTarget }),
+      });
+      const data = (await resp.json()) as { text?: string; error?: string };
+      if (!resp.ok || !data.text) throw new Error(await readError(resp, 'Translation failed.'));
+      setTranslatedText(data.text);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Translation failed.', 'error');
+    } finally {
+      setTranslating(false);
+    }
+  };
 
   const [bmSearch, setBmSearch] = useState('');
   const [bmTitle, setBmTitle] = useState('');
@@ -378,6 +406,10 @@ export function GhostShellModule() {
   );
 
   const activeLoadedPage = activeTab ? pageCache[activeTab.id] ?? null : null;
+  useEffect(() => {
+    setTranslatedText(null);
+  }, [activeTab?.url]);
+
   const activeError = activeTab ? loadError[activeTab.id] ?? '' : '';
 
   const filteredBookmarks = useMemo(() => {
@@ -573,31 +605,33 @@ export function GhostShellModule() {
     setAiBusy(true);
     setAiError('');
     setAiOutput('');
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = new AbortController();
 
     const sourceBody = activeLoadedPage?.text
       ? activeLoadedPage.text.slice(0, 12000)
       : activeTab?.notes || '';
 
     try {
-      const resp = await fetch('/api/ai/copilot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const result = await streamChat(
+        '/api/ai/copilot/stream',
+        {
           mode: useMode,
           prompt: textToSend,
+          ...(getLanguage().code !== 'en' ? { language: getLanguage().aiName } : {}),
           context: activeTab
             ? `Active Tab: ${activeLoadedPage?.title || activeTab.title} (${activeTab.url})\nContainer: ${activeTab.containerId}\nContent:\n${sourceBody}`
             : '',
-        }),
-      });
-      const data = (await resp.json()) as { text?: string; error?: string };
-      if (!resp.ok || !data.text) {
-        setAiError(data.error ?? 'AI request failed.');
-      } else {
-        setAiOutput(data.text);
-      }
+        },
+        { onDelta: (delta) => setAiOutput((prev) => prev + delta), signal: aiAbortRef.current?.signal }
+      );
+      if (!result.text) setAiError('The model returned an empty response. Try rephrasing your prompt.');
     } catch (err: unknown) {
-      setAiError(err instanceof Error ? err.message : 'Network error.');
+      if (aiAbortRef.current?.signal.aborted) {
+        setAiOutput((prev) => `${prev}\n\n_(cancelled)_`);
+      } else {
+        setAiError(err instanceof Error ? err.message : 'Network error.');
+      }
     } finally {
       setAiBusy(false);
     }
@@ -728,14 +762,14 @@ export function GhostShellModule() {
         <div className="inline-flex items-center gap-1 p-1 bg-[#0D1117] border border-[#1E2736] rounded-lg overflow-x-auto max-w-full">
           {(
             [
-              { id: 'browser', label: 'Browser' },
-              { id: 'history', label: `History (${browsingHistory.length})` },
-              { id: 'downloads', label: `Downloads (${downloads.length})` },
-              { id: 'extensions', label: `Extensions (${extensions.filter((e) => e.enabled).length})` },
-              { id: 'settings', label: 'Settings' },
-              { id: 'containers', label: `Profiles (${containers.length})` },
-              { id: 'bookmarks', label: `Bookmarks (${bookmarks.length})` },
-              { id: 'shield', label: `Blocklist (${blocklist.length})` },
+              { id: 'browser', label: t('browser') },
+              { id: 'history', label: `${t('history')} (${browsingHistory.length})` },
+              { id: 'downloads', label: `${t('downloads')} (${downloads.length})` },
+              { id: 'extensions', label: `${t('extensions')} (${extensions.filter((e) => e.enabled).length})` },
+              { id: 'settings', label: t('settings') },
+              { id: 'containers', label: `${t('profiles')} (${containers.length})` },
+              { id: 'bookmarks', label: `${t('bookmarks')} (${bookmarks.length})` },
+              { id: 'shield', label: `${t('blocklist')} (${blocklist.length})` },
             ] as const
           ).map((item) => (
             <button
@@ -763,7 +797,7 @@ export function GhostShellModule() {
                     : 'bg-[#131922] border-[#1E2736] text-[#C9D4E0] hover:border-[#2B384D]'
                 }`}
               >
-                <Columns2 className="w-3.5 h-3.5" /> Split
+                <Columns2 className="w-3.5 h-3.5" /> {t('split')}
               </button>
               <button
                 type="button"
@@ -775,7 +809,7 @@ export function GhostShellModule() {
                 }`}
                 title="Save/restore multi-account sessions & launch real persistent browser profiles"
               >
-                <Save className="w-3.5 h-3.5" /> Session
+                <Save className="w-3.5 h-3.5" /> {t('session')}
               </button>
               <button
                 type="button"
@@ -786,7 +820,7 @@ export function GhostShellModule() {
                     : 'bg-[#131922] border-[#1E2736] text-[#C9D4E0] hover:border-[#2B384D]'
                 }`}
               >
-                <KeyRound className="w-3.5 h-3.5" /> Vault
+                <KeyRound className="w-3.5 h-3.5" /> {t('vault')}
               </button>
               <button
                 type="button"
@@ -797,7 +831,7 @@ export function GhostShellModule() {
                     : 'bg-[#131922] border-[#1E2736] text-[#C9D4E0] hover:border-[#2B384D]'
                 }`}
               >
-                <Sparkles className="w-3.5 h-3.5" /> AI Panel
+                <Sparkles className="w-3.5 h-3.5" /> {t('aiPanel')}
               </button>
             </>
           )}
@@ -810,7 +844,7 @@ export function GhostShellModule() {
             className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium bg-[#131922] border border-[#1E2736] hover:border-[#22D3EE] text-white rounded-lg transition-colors whitespace-nowrap"
             title={`Open another page inside account ${targetProfileId}`}
           >
-            <Plus className="w-3.5 h-3.5" /> Tab ({targetProfileId})
+            <Plus className="w-3.5 h-3.5" /> {t('newTab')} ({targetProfileId})
           </button>
           <button
             type="button"
@@ -820,7 +854,7 @@ export function GhostShellModule() {
             }}
             className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium bg-[#1D1215] border border-[#3B1D22] hover:border-[#EF4444] text-[#FCA5A5] rounded-lg transition-colors whitespace-nowrap"
           >
-            <Flame className="w-3.5 h-3.5" /> Burner
+            <Flame className="w-3.5 h-3.5" /> {t('burnerTab')}
           </button>
         </div>
       </div>
@@ -882,7 +916,7 @@ export function GhostShellModule() {
                   onClick={() => setNewAcctOpen((v) => !v)}
                   className="px-2.5 py-1 text-[11px] font-medium text-[#22D3EE] bg-[#132230] border border-[#22D3EE]/30 hover:border-[#22D3EE] rounded-md inline-flex items-center gap-1 whitespace-nowrap"
                 >
-                  <FolderPlus className="w-3 h-3" /> New Account
+                  <FolderPlus className="w-3 h-3" /> {t('newAccount')}
                 </button>
                 <span className="hidden md:inline-flex items-center gap-1 text-[10px] font-mono text-[#10B981] whitespace-nowrap tabular-nums">
                   Saved {new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -1037,7 +1071,7 @@ export function GhostShellModule() {
                       disabled={!canGoBack}
                       onClick={() => stepHistory(-1)}
                       className="h-9 w-8 flex items-center justify-center rounded-lg text-[#9BA8BA] hover:text-white hover:bg-[#18202C] disabled:opacity-30 shrink-0"
-                      title="Back"
+                      title={t('back')}
                     >
                       <ArrowLeft className="w-4 h-4" />
                     </button>
@@ -1046,7 +1080,7 @@ export function GhostShellModule() {
                       disabled={!canGoForward}
                       onClick={() => stepHistory(1)}
                       className="h-9 w-8 flex items-center justify-center rounded-lg text-[#9BA8BA] hover:text-white hover:bg-[#18202C] disabled:opacity-30 shrink-0"
-                      title="Forward"
+                      title={t('forward')}
                     >
                       <ArrowRight className="w-4 h-4" />
                     </button>
@@ -1062,7 +1096,7 @@ export function GhostShellModule() {
                         }
                       }}
                       className="h-9 w-8 flex items-center justify-center rounded-lg text-[#9BA8BA] hover:text-white hover:bg-[#18202C] shrink-0"
-                      title="Reload page"
+                      title={t('reload')}
                     >
                       {loadingTabId === activeTab.id || (frameLoading && (paneMode === 'visual' || paneMode === 'direct' || paneMode === 'live')) ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-[#22D3EE]" />
@@ -1119,7 +1153,7 @@ export function GhostShellModule() {
                       type="submit"
                       className="h-9 px-3.5 text-xs font-medium bg-[#22D3EE] text-[#06080B] rounded-lg hover:bg-[#38BDF8] transition-colors whitespace-nowrap shrink-0"
                     >
-                      Go
+                      {t('go')}
                     </button>
                   </div>
 
@@ -1150,23 +1184,17 @@ export function GhostShellModule() {
                       onClick={handleDuplicateTab}
                       className="h-9 px-2.5 text-xs text-[#C9D4E0] bg-[#131922] border border-[#1E2736] rounded-lg hover:text-white whitespace-nowrap"
                       title="Duplicate tab"
-                    >
-                      Clone
-                    </button>
+                    >{t('clone')}</button>
                     <button
                       type="button"
                       onClick={() => sendToInspector(activeTab.url)}
                       className="h-9 px-2.5 text-xs font-medium text-[#E6EDF3] bg-[#131922] border border-[#1E2736] rounded-lg hover:border-[#22D3EE] whitespace-nowrap"
-                    >
-                      Audit
-                    </button>
+                    >{t('audit')}</button>
                     <button
                       type="button"
                       onClick={() => sendToMediaRipper(activeTab.url)}
                       className="h-9 px-2.5 text-xs font-medium text-[#E6EDF3] bg-[#131922] border border-[#1E2736] rounded-lg hover:border-[#22D3EE] whitespace-nowrap"
-                    >
-                      Rip
-                    </button>
+                    >{t('rip')}</button>
                     {safeHref && activeSafety.safe && (
                       <a
                         href={safeHref}
@@ -1215,14 +1243,14 @@ export function GhostShellModule() {
                   <div className="inline-flex items-center gap-1 bg-[#06080B] border border-[#1E2736] rounded-lg p-0.5 overflow-x-auto max-w-full">
                     {(
                       [
-                        { id: 'live', label: 'Live' },
-                        { id: 'visual', label: 'Lite' },
-                        { id: 'direct', label: 'Direct' },
-                        { id: 'speeddial', label: 'Home' },
-                        { id: 'reader', label: 'Reader' },
-                        { id: 'links', label: `Links${activeLoadedPage && activeLoadedPage.url === activeTab.url ? ` (${activeLoadedPage.links.length})` : ''}` },
-                        { id: 'social', label: 'Social' },
-                        { id: 'notes', label: 'Notes & JS' },
+                        { id: 'live', label: t('live') },
+                        { id: 'visual', label: t('lite') },
+                        { id: 'direct', label: t('direct') },
+                        { id: 'speeddial', label: t('home') },
+                        { id: 'reader', label: t('reader') },
+                        { id: 'links', label: `${t('links')}${activeLoadedPage && activeLoadedPage.url === activeTab.url ? ` (${activeLoadedPage.links.length})` : ''}` },
+                        { id: 'social', label: t('social') },
+                        { id: 'notes', label: t('notes') },
                       ] as const
                     ).map((m) => (
                       <button
@@ -1348,7 +1376,7 @@ export function GhostShellModule() {
                       className={`px-2 py-1 rounded border text-[11px] ${
                         findOpen ? 'bg-[#132230] border-[#22D3EE] text-[#22D3EE]' : 'border-[#1E2736] bg-[#06080B] text-[#9BA8BA] hover:text-white'
                       }`}
-                      title="Find in page (Ctrl+F)"
+                      title={`${t('findInPage')} (Ctrl+F)`}
                     >
                       <Search className="w-3 h-3" />
                     </button>
@@ -1356,7 +1384,7 @@ export function GhostShellModule() {
                       type="button"
                       onClick={() => window.print()}
                       className="hidden sm:inline-flex px-2 py-1 rounded border border-[#1E2736] bg-[#06080B] text-[#9BA8BA] hover:text-white"
-                      title="Print / Save PDF"
+                      title={t('print')}
                     >
                       <Printer className="w-3 h-3" />
                     </button>
@@ -1367,9 +1395,7 @@ export function GhostShellModule() {
                         devToolsOpen ? 'bg-[#132230] border-[#22D3EE] text-[#22D3EE]' : 'border-[#1E2736] bg-[#06080B] text-[#9BA8BA] hover:text-white'
                       }`}
                       title="Toggle DevTools (F12)"
-                    >
-                      DevTools
-                    </button>
+                    >{t('devTools')}</button>
                     <button
                       type="button"
                       onClick={() => setExpanded((v) => !v)}
@@ -1756,6 +1782,27 @@ export function GhostShellModule() {
                                 >
                                   <Sparkles className="w-3 h-3" /> Summarize
                                 </button>
+                                <select
+                                  value={translateTarget}
+                                  onChange={(e) => setTranslateTarget(e.target.value)}
+                                  aria-label="Translation language"
+                                  className="bg-[#06080B] border border-[#1E2736] rounded px-2 py-1 text-[11px] text-white outline-none"
+                                >
+                                  {['English', 'Español', 'Français', 'Deutsch', 'Português', 'Italiano', 'Русский', ' العربية', 'हिन्दी', 'বাংলা', '中文（简体）', '日本語', '한국어', 'Türkçe', 'Nederlands', 'Polski', 'Українська', 'Tiếng Việt', 'Indonesia', 'Swahili'].map((l) => (
+                                    <option key={l} value={l}>
+                                      {l}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => (translatedText ? setTranslatedText(null) : handleTranslate())}
+                                  disabled={translating}
+                                  className="px-2.5 py-1 text-[11px] font-medium text-[#A78BFA] bg-[#171226] border border-[#A78BFA]/30 rounded inline-flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  {translating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Languages className="w-3 h-3" />}
+                                  {translatedText ? 'Show original' : 'Translate'}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => sendToLeads(activeLoadedPage.text)}
@@ -1811,7 +1858,7 @@ export function GhostShellModule() {
                                 <p className="text-sm text-[#9BA8BA] leading-relaxed">{activeLoadedPage.description}</p>
                               )}
                               <div className="pt-2 space-y-3">
-                                {activeLoadedPage.text.split('\n').map((para, idx) => (
+                                {(translatedText ?? activeLoadedPage.text).split('\n').map((para, idx) => (
                                   <p key={idx} className={`${readerTextClass} text-[#D8E1EB] whitespace-pre-wrap`}>
                                     {para}
                                   </p>

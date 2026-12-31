@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { DeckProvider, useDeck } from './context/DeckContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ShellLayout } from './components/ShellLayout';
+import { useT } from './lib/i18n';
 import { PanicCalculator } from './components/PanicCalculator';
 
 // Lazy-load modules so initial Cyberdeck boot stays lightweight and fast on Android & Linux
@@ -20,10 +21,11 @@ const FieldHudModule = lazy(() => import('./modules/FieldHudModule').then((m) =>
 const BlackoutCoreModule = lazy(() => import('./modules/BlackoutCoreModule').then((m) => ({ default: m.BlackoutCoreModule })));
 
 function ModuleFallback() {
+  const t = useT();
   return (
     <div className="min-h-[260px] flex items-center justify-center text-xs text-[#8B9BB0] gap-2">
       <Loader2 className="w-4 h-4 animate-spin text-[#22D3EE]" />
-      Loading module...
+      {t('loadingModule')}
     </div>
   );
 }

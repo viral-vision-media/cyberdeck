@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Bot, CheckCircle2, Clock, Copy, ExternalLink, Layers, Loader2, Send, Sparkles, Trash2 } from 'lucide-react';
 import { useDeck } from '../context/DeckContext';
 import { LongRunMissionPanel } from '../components/LongRunMissionPanel';
 import { executeUnifiedAgentActions, type UnifiedAgentAction } from '../lib/agentExecutor';
+import { streamChat } from '../lib/aiStream';
+import { getLanguage } from '../lib/i18n';
 
 type CopilotMode = 'summarize' | 'briefing' | 'draft' | 'code' | 'chat';
 type AgentAction = UnifiedAgentAction & { status?: 'done' | 'skipped'; detail?: string };
@@ -12,6 +14,8 @@ interface ChatMessage {
   role: 'user' | 'assistant' | 'error';
   mode: CopilotMode;
   text: string;
+  usage?: { inputTokens: number; outputTokens: number };
+  streaming?: boolean;
 }
 
 interface ParallelLaneResult {
@@ -72,6 +76,11 @@ export function NeuralCopilotModule() {
   const [agentError, setAgentError] = useState('');
   const [agentSummary, setAgentSummary] = useState('');
   const [agentActions, setAgentActions] = useState<AgentAction[]>([]);
+  // Model-proposed actions wait here for explicit user approval; nothing runs automatically.
+  const [pendingActions, setPendingActions] = useState<AgentAction[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
+  const [pendingSelected, setPendingSelected] = useState<Set<number>>(new Set());
+  const HIGH_RISK_ACTIONS = new Set(['add_extension', 'update_browser_settings', 'close_profile_tabs', 'block_domain']);
 
   // Parallel Multi-Lane Agent Runner
   const [sharedInput, setSharedInput] = useState('');
@@ -122,33 +131,39 @@ export function NeuralCopilotModule() {
     setPrompt('');
     setLoading(true);
 
+    // Stream the answer so the first tokens appear immediately; the user can cancel mid-response.
+    const assistantId = `a-${Date.now()}`;
+    setMessages((prev) => [...prev, { id: assistantId, role: 'assistant', mode, text: '', streaming: true }]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const patchAssistant = (patch: Partial<ChatMessage>) =>
+      setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, ...patch } : m)));
     try {
-      const resp = await fetch('/api/ai/copilot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, prompt: clean }),
+      const result = await streamChat('/api/ai/copilot/stream', { mode, prompt: clean, ...(getLanguage().code !== 'en' ? { language: getLanguage().aiName } : {}) }, {
+        onDelta: (delta) =>
+          setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: m.text + delta } : m))),
+        signal: controller.signal,
       });
-      const data = (await resp.json()) as { text?: string; error?: string };
-      if (!resp.ok || !data.text) {
-        setMessages((prev) => [
-          ...prev,
-          { id: `e-${Date.now()}`, role: 'error', mode, text: data.error ?? 'Failed to reach Neural Co-Pilot.' },
-        ]);
+      patchAssistant({ streaming: false, text: result.text, usage: result.usage ? { inputTokens: Number(result.usage.inputTokens) || 0, outputTokens: Number(result.usage.outputTokens) || 0 } : undefined });
+      if (!result.text) patchAssistant({ text: '(empty response)', streaming: false });
+    } catch (err: unknown) {
+      if (controller.signal.aborted) {
+        patchAssistant({ streaming: false });
+        setMessages((prev) => prev.filter((m) => !(m.id === assistantId && !m.text)));
       } else {
         setMessages((prev) => [
-          ...prev,
-          { id: `a-${Date.now()}`, role: 'assistant', mode, text: data.text! },
+          ...prev.filter((m) => m.id !== assistantId),
+          { id: `e-${Date.now()}`, role: 'error', mode, text: err instanceof Error ? err.message : 'Network error.' },
         ]);
       }
-    } catch (err: unknown) {
-      setMessages((prev) => [
-        ...prev,
-        { id: `e-${Date.now()}`, role: 'error', mode, text: err instanceof Error ? err.message : 'Network error.' },
-      ]);
     } finally {
+      abortRef.current = null;
       setLoading(false);
     }
   };
+
+  const cancelStream = () => abortRef.current?.abort();
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const handleRunParallel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -203,6 +218,15 @@ export function NeuralCopilotModule() {
       saveSessionSnapshot,
     });
 
+  const applyPendingActions = () => {
+    const chosen = pendingActions.filter((_, i) => pendingSelected.has(i));
+    if (chosen.length === 0) return;
+    const executed = executeAgentActions(chosen);
+    setAgentActions((prev) => [...executed, ...prev]);
+    setPendingActions([]);
+    notify(`Applied ${executed.filter((a) => a.status === 'done').length} of ${chosen.length} actions.`, 'success');
+  };
+
   const handleRunAgent = async (e?: React.FormEvent, overrideGoal?: string) => {
     e?.preventDefault();
     const task = (overrideGoal ?? agentGoal).trim();
@@ -211,6 +235,7 @@ export function NeuralCopilotModule() {
     setAgentError('');
     setAgentSummary('');
     setAgentActions([]);
+    setPendingActions([]);
     try {
       const resp = await fetch('/api/ai/agent', {
         method: 'POST',
@@ -227,10 +252,11 @@ export function NeuralCopilotModule() {
         setAgentError(data.error ?? 'Agent run failed.');
       } else {
         setAgentSummary(data.summary ?? 'Completed.');
-        const executed = executeAgentActions(data.actions ?? []);
-        setAgentActions(executed);
-        if (executed.length > 0) {
-          notify(`Agent executed ${executed.filter((a) => a.status === 'done').length} browser actions.`, 'success');
+        const proposed = (data.actions ?? []).slice(0, 12);
+        setPendingActions(proposed);
+        setPendingSelected(new Set(proposed.map((a, i) => (HIGH_RISK_ACTIONS.has(a.type) ? -1 : i)).filter((i) => i >= 0)));
+        if (proposed.length > 0) {
+          notify(`Agent proposed ${proposed.length} action${proposed.length === 1 ? '' : 's'} — review them below before applying.`, 'info');
         }
       }
     } catch (err: unknown) {
@@ -412,6 +438,56 @@ export function NeuralCopilotModule() {
               </div>
               <p className="text-sm text-[#D8E1EB] leading-relaxed whitespace-pre-wrap">{agentSummary}</p>
 
+              {pendingActions.length > 0 && (
+                <div className="border border-[#FACC15]/30 bg-[#1D1A12] rounded-lg p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#FACC15]">Review proposed actions ({pendingActions.length})</span>
+                    <div className="flex gap-2">
+                      <button type="button" onClick={() => setPendingActions([])} className="px-2.5 py-1 text-[11px] text-[#C9D4E0] bg-[#131922] border border-[#1E2736] rounded hover:border-[#EF4444]">
+                        Discard all
+                      </button>
+                      <button type="button" onClick={applyPendingActions} disabled={pendingSelected.size === 0} className="px-2.5 py-1 text-[11px] font-medium bg-[#22D3EE] text-[#06080B] rounded disabled:opacity-40">
+                        Apply selected ({pendingSelected.size})
+                      </button>
+                    </div>
+                  </div>
+                  {pendingActions.map((act, idx) => {
+                    const checked = pendingSelected.has(idx);
+                    return (
+                      <label key={`${act.type}-${idx}`} className="flex items-start gap-2 text-xs cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setPendingSelected((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(idx)) next.delete(idx);
+                              else next.add(idx);
+                              return next;
+                            })
+                          }
+                          className="mt-0.5 accent-[#22D3EE]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-white font-medium">
+                            {act.title || act.label || act.type}
+                            {HIGH_RISK_ACTIONS.has(act.type) && <span className="ml-2 text-[10px] text-[#FCA5A5]">high impact</span>}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#8B9BB0] break-all">
+                            {act.type}
+                            {act.containerId ? ` · ${act.containerId}` : ''}
+                            {act.url ? ` · ${act.url}` : ''}
+                            {act.query ? ` · ${act.query}` : ''}
+                            {act.format ? ` · ${act.format}` : ''}
+                          </div>
+                          {act.content && <pre className="mt-1 max-h-24 overflow-auto p-2 bg-[#06080B] rounded text-[10px] text-[#9BA8BA] whitespace-pre-wrap">{act.content.slice(0, 600)}</pre>}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
               {agentActions.length > 0 && (
                 <div className="divide-y divide-[#1E2736] border-t border-[#1E2736] pt-2">
                   {agentActions.map((act, idx) => (
@@ -485,6 +561,7 @@ export function NeuralCopilotModule() {
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <span className="text-[11px] font-mono text-[#5C6B80]">
                       {m.role === 'user' ? 'You' : m.role === 'error' ? 'Error' : `Co-Pilot · ${m.mode}`}
+                      {m.usage ? ` · ${m.usage.inputTokens + m.usage.outputTokens} tokens` : ''}
                     </span>
                     {m.role === 'assistant' && (
                       <button
@@ -498,6 +575,7 @@ export function NeuralCopilotModule() {
                   </div>
                   <pre className="text-sm font-sans text-[#E6EDF3] whitespace-pre-wrap leading-relaxed break-words">
                     {m.text}
+                    {m.streaming ? '▍' : ''}
                   </pre>
                 </div>
               ))
@@ -505,7 +583,10 @@ export function NeuralCopilotModule() {
 
             {loading && (
               <div className="flex items-center gap-2 text-xs text-[#22D3EE] px-2">
-                <Loader2 className="w-4 h-4 animate-spin" /> Processing with server-side Gemini...
+                <Loader2 className="w-4 h-4 animate-spin" /> Streaming from Gemini…
+                <button type="button" onClick={cancelStream} className="px-2 py-0.5 text-[11px] text-[#FCA5A5] bg-[#1D1215] border border-[#3B1D22] rounded hover:border-[#EF4444]">
+                  Cancel
+                </button>
               </div>
             )}
           </div>

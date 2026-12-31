@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   ClipboardList,
   Lock,
@@ -11,6 +11,7 @@ import {
 import { useDeck } from '../context/DeckContext';
 import { MODULE_MAP, MODULE_REGISTRY } from '../modules/registry';
 import { ModuleIcon } from './ModuleIcon';
+import { LANGUAGES, applyDocumentAttributes, getLanguageCode, setLanguage, useT, type I18nKey } from '../lib/i18n';
 import type { ModuleId } from '../types/cyberdeck';
 
 const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
@@ -37,6 +38,13 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const currentMeta = MODULE_MAP[activeModule];
+  const t = useT();
+  const labelOf = (id: ModuleId) => t(id as I18nKey);
+  const descriptionOf = (id: ModuleId) => t(`d_${id}` as I18nKey);
+  const groupLabel = (g: 'Core' | 'Security' | 'Utilities') => t(g.toLowerCase() as I18nKey);
+  useEffect(() => {
+    applyDocumentAttributes();
+  }, []);
   const groups: Array<'Core' | 'Security' | 'Utilities'> = ['Core', 'Security', 'Utilities'];
 
   return (
@@ -61,7 +69,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
           {groups.map((group) => (
             <div key={group}>
-              <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[#5C6B80]">{group}</div>
+              <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[#5C6B80]">{groupLabel(group)}</div>
               <div className="space-y-0.5">
                 {MODULE_REGISTRY.filter((m) => m.group === group).map((mod) => {
                   const active = activeModule === mod.id;
@@ -78,7 +86,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <ModuleIcon id={mod.id} className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{mod.label}</span>
+                        <span className="truncate">{labelOf(mod.id)}</span>
                       </span>
                       {mod.id === 'memory' && clips.length > 0 && (
                         <span className="text-[11px] font-mono tabular-nums text-[#5C6B80]">{clips.length}</span>
@@ -108,7 +116,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
           >
             <span className="flex items-center gap-2">
               <Search className="w-3.5 h-3.5" />
-              Command Palette
+              {t('commandPalette')}
             </span>
             <span className="font-mono text-[10px] text-[#5C6B80]">Ctrl K</span>
           </button>
@@ -119,8 +127,23 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
             className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#FCA5A5] bg-[#1D1215] border border-[#3B1D22] rounded-lg hover:bg-[#2A161A] transition-colors"
           >
             <Lock className="w-3.5 h-3.5" />
-            Panic Lock
+            {t('panicLock')}
           </button>
+          <label className="block text-[10px] font-medium text-[#5C6B80]" htmlFor="cyberdeck-language">
+            {t('language')}
+          </label>
+          <select
+            id="cyberdeck-language"
+            value={getLanguageCode()}
+            onChange={(e) => setLanguage(e.target.value)}
+            className="w-full h-8 px-2 text-xs text-[#C9D4E0] bg-[#0D1117] border border-[#1E2736] rounded-lg outline-none focus:border-[#22D3EE]"
+          >
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label}
+              </option>
+            ))}
+          </select>
         </div>
       </aside>
 
@@ -138,9 +161,9 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
               <Menu className="w-5 h-5" />
             </button>
             <h1 className="font-display text-base lg:text-lg font-semibold text-white truncate">
-              {currentMeta.label}
+              {labelOf(activeModule)}
             </h1>
-            <span className="hidden md:inline text-xs text-[#5C6B80] truncate">{currentMeta.description}</span>
+            <span className="hidden md:inline text-xs text-[#5C6B80] truncate">{descriptionOf(activeModule)}</span>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -151,7 +174,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
               aria-label="Open command palette"
             >
               <Search className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Search</span>
+              <span className="hidden sm:inline">{t('search')}</span>
             </button>
             <button
               type="button"
@@ -164,7 +187,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
               aria-label="Toggle Memory Bank drawer"
             >
               <ClipboardList className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Clips</span>
+              <span className="hidden sm:inline">{t('clips')}</span>
               <span className="font-mono text-[11px] tabular-nums">{clips.length}</span>
             </button>
             <button
@@ -257,8 +280,8 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
                   >
                     <ModuleIcon id={mod.id} className="w-4 h-4 shrink-0" />
                     <div className="min-w-0">
-                      <div className="text-sm font-medium">{mod.label}</div>
-                      <div className="text-xs text-[#5C6B80] truncate">{mod.description}</div>
+                      <div className="text-sm font-medium">{labelOf(mod.id)}</div>
+                      <div className="text-xs text-[#5C6B80] truncate">{descriptionOf(mod.id)}</div>
                     </div>
                   </button>
                 );

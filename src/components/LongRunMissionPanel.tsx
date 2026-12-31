@@ -248,7 +248,10 @@ export function LongRunMissionPanel() {
 
   const hasRunning = useMemo(() => missions.some((m) => m.status === 'running'), [missions]);
 
+  const fetchInFlight = useRef(false);
   const fetchMissions = useCallback(async (quiet = false) => {
+    if (fetchInFlight.current) return; // never let slow responses overlap and arrive out of order
+    fetchInFlight.current = true;
     if (!quiet) setLoading(true);
     try {
       const resp = await fetch('/api/ai/missions');
@@ -264,6 +267,7 @@ export function LongRunMissionPanel() {
     } catch (err: unknown) {
       if (!quiet) setError(err instanceof Error ? err.message : 'Unable to reach mission engine.');
     } finally {
+      fetchInFlight.current = false;
       if (!quiet) setLoading(false);
     }
   }, []);
@@ -272,12 +276,27 @@ export function LongRunMissionPanel() {
     void fetchMissions(false);
   }, [fetchMissions]);
 
+  // Poll after each completed request (no overlap), slower when idle, paused while the tab is hidden.
   useEffect(() => {
-    const intervalMs = hasRunning ? 3000 : 10000;
-    const pollId = setInterval(() => {
-      void fetchMissions(true);
-    }, intervalMs);
-    return () => clearInterval(pollId);
+    let timer: number | null = null;
+    let stopped = false;
+    const schedule = () => {
+      if (stopped) return;
+      timer = window.setTimeout(async () => {
+        if (!document.hidden) await fetchMissions(true);
+        schedule();
+      }, hasRunning ? 3000 : 10000);
+    };
+    schedule();
+    const onResume = () => {
+      if (!document.hidden) void fetchMissions(true);
+    };
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onResume);
+    };
   }, [hasRunning, fetchMissions]);
 
   useEffect(() => {
