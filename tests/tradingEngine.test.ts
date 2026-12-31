@@ -7,7 +7,7 @@ import { TradingEngine } from '../server/trading/engine.js';
 import { Mt5Bridge } from '../server/trading/mt5Bridge.js';
 import { paperSymbolInfo } from '../server/trading/publicData.js';
 import { LIVE_UNLOCK_PHRASE } from '../server/trading/risk.js';
-import type { Candle } from '../server/trading/types.js';
+import type { Candle, Position } from '../server/trading/types.js';
 
 function synthetic(count: number): Candle[] {
   const out: Candle[] = [];
@@ -127,5 +127,50 @@ test('backtests run through the engine and persist config for the next session',
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'trading-config.json'), 'utf8')) as { strategy: string; timeframe: string };
     assert.equal(saved.strategy, 'breakout');
     assert.equal(saved.timeframe, '4h');
+  });
+});
+
+test('the time stop closes an old, non-performing position and the management settings reach the cycle', async () => {
+  await withEngine(async (engine) => {
+    const order = await engine.placeManual({ broker: 'paper', symbol: 'BTCUSDT', side: 'buy', riskPct: 1 });
+    assert.ok(order.ok, order.message);
+    // Pretend the position was opened five one-minute bars ago (still near its entry price).
+    const map = (engine.paper as unknown as { positionsMap: Map<number, Position> }).positionsMap;
+    const ticket = order.positionTicket as number;
+    assert.ok(ticket > 0, 'the manual order reports its position ticket');
+    const stored = map.get(ticket);
+    assert.ok(stored, 'the paper broker stores the new position');
+    stored.openTime = Math.floor(Date.now() / 1000) - 5 * 60;
+    await engine.start({ broker: 'paper', symbols: ['BTCUSDT'], timeframe: '1m', strategy: 'confluence', aiMode: 'off', maxBarsInTrade: 3, partialClose: false, intervalSec: 5, stopType: 'percent', stopPct: 2, deviation: 45 });
+    assert.equal(engine.state.config.maxBarsInTrade, 3);
+    assert.equal(engine.state.config.stopType, 'percent');
+    assert.equal(engine.state.config.deviation, 45);
+    await new Promise((r) => setTimeout(r, 700));
+    engine.stop();
+    const messages = engine.journal.map((e) => e.message).join('\n');
+    assert.match(messages, /Time stop: closed after 5 bars/);
+    assert.equal((await engine.positions('paper')).length, 0, 'the time stop really closed the position');
+    assert.ok(!engine.journal.some((e) => e.type === 'error'), messages);
+  });
+});
+
+test('the partial-profit rule banks part of a winning position through the broker', async () => {
+  await withEngine(async (engine) => {
+    const order = await engine.placeManual({ broker: 'paper', symbol: 'BTCUSDT', side: 'buy', riskPct: 1 });
+    assert.ok(order.ok, order.message);
+    const map = (engine.paper as unknown as { positionsMap: Map<number, Position> }).positionsMap;
+    const stored = map.get(order.positionTicket as number);
+    assert.ok(stored);
+    const originalVolume = stored.volume;
+    stored.openPrice = LAST * 0.97; // the position is now 3% in profit
+    await engine.start({ broker: 'paper', symbols: ['BTCUSDT'], timeframe: '1h', strategy: 'confluence', aiMode: 'off', partialClose: true, partialPct: 50, partialTriggerR: 0.5, breakeven: false, trailing: false, intervalSec: 5 });
+    await new Promise((r) => setTimeout(r, 700));
+    engine.stop();
+    const messages = engine.journal.map((e) => e.message).join('\n');
+    assert.match(messages, /Banking 50% after 0\.5R/);
+    const remaining = await engine.positions('paper');
+    assert.equal(remaining.length, 1, 'half of the position stays open');
+    assert.ok(remaining[0].volume < originalVolume, `${remaining[0].volume} < ${originalVolume}`);
+    assert.ok(!engine.journal.some((e) => e.type === 'error'), messages);
   });
 });

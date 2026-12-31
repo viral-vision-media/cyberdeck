@@ -15,6 +15,8 @@ export interface BacktestParams {
   breakeven: boolean;
   trailing: boolean;
   exitOnOpposite: boolean;
+  stopType?: 'blend' | 'atr' | 'swing' | 'percent';
+  stopPct?: number;
   /** Cost in basis points applied adversely on entry and on exit (spread + slippage + commission). */
   costBps: number;
   startingEquity: number;
@@ -81,7 +83,7 @@ export function runBacktest(p: BacktestParams): BacktestResult {
       if (hitStop) closeTrade(open, i, open.sl, open.stopKind === 'initial' ? 'stop-loss' : open.stopKind === 'breakeven' ? 'break-even' : 'trailing-stop');
       else if (hitTp) closeTrade(open, i, open.tp, 'take-profit');
     }
-    const ev = evaluate(candles.slice(Math.max(0, i - 349), i + 1), { atrStopMult: p.atrStopMult, rr: p.rr });
+    const ev = evaluate(candles.slice(Math.max(0, i - 349), i + 1), { atrStopMult: p.atrStopMult, rr: p.rr, stopType: p.stopType, stopPct: p.stopPct });
     if (!ev) continue;
     const signal = ev.signals[p.strategy];
     if (open) {

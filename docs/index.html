@@ -181,11 +181,11 @@
   <!-- hero -->
   <div class="wrap hero">
     <div>
-      <span class="eyebrow"><span class="dot"></span>Open source · MIT · v1.1.0</span>
+      <span class="eyebrow"><span class="dot"></span>Open source · MIT · v1.2.0</span>
       <h1>A portable terminal workspace, <span>self-hosted</span> on your machine.</h1>
       <p class="lead">Multi-account container browsing with real JavaScript, an encrypted vault, 2FA codes, DNS and header auditing, a media pipeline builder, an AI co-pilot and a risk-managed MetaTrader 5 trading deck — in one app that runs on Linux and Android. Your data never leaves your device.</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.1.0-linux-x64.tar.gz">⬇ Download for Linux</a>
+        <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.2.0-linux-x64.tar.gz">⬇ Download for Linux</a>
         <a class="btn btn-ghost" href="#download">Install on Android</a>
         <a class="btn btn-ghost" href="https://github.com/viral-vision-media/cyberdeck" target="_blank" rel="noopener">View source</a>
       </div>
@@ -218,9 +218,9 @@
           <button class="qs-tab" role="tab" id="tab-git" aria-selected="false" aria-controls="panel-git">From source</button>
         </div>
         <div class="qs-panel active" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux">
-          <pre><button class="copy" data-copy="tar -xzf cyberdeck-1.1.0-linux-x64.tar.gz &amp;&amp; cd cyberdeck &amp;&amp; ./install.sh &amp;&amp; cyberdeck">Copy</button><span class="c"># 1. download the tarball from the Releases page</span>
+          <pre><button class="copy" data-copy="tar -xzf cyberdeck-1.2.0-linux-x64.tar.gz &amp;&amp; cd cyberdeck &amp;&amp; ./install.sh &amp;&amp; cyberdeck">Copy</button><span class="c"># 1. download the tarball from the Releases page</span>
 <span class="c"># 2. unpack, install, launch</span>
-tar -xzf cyberdeck-1.1.0-linux-x64.tar.gz <span class="k">&amp;&amp;</span> cd cyberdeck
+tar -xzf cyberdeck-1.2.0-linux-x64.tar.gz <span class="k">&amp;&amp;</span> cd cyberdeck
 ./install.sh            <span class="c"># installs deps, builds, creates the launcher + menu entry</span>
 cyberdeck               <span class="c"># starts the server and opens the workspace</span>
 
@@ -267,7 +267,7 @@ npm start               <span class="c"># production server from dist/</span>
         <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4h11v12H9zM4 8h11v12H4z"/></svg>Memory Bank</h3><p>20-slot clipboard memory. Secrets copied from the vault expire after 60 seconds and are never written to disk.</p></div>
         <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4v12a3 3 0 1 1-2-2.8M15 4l5 2-5 2"/></svg>Media Ripper</h3><p>yt-dlp / FFmpeg pipeline builder with copy-paste commands for Linux and Termux.</p></div>
         <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Field HUD</h3><p>Device telemetry, battery, network information, audio spectrum and camera snapshot.</p></div>
-        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>Trade Deck</h3><p>MetaTrader 5 and paper trading: charts, technical analysis, risk-managed orders with mandatory stops, an autonomous agent, backtests and an AI chart review.</p></div>
+        <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>Trade Deck</h3><p>MetaTrader 5 and paper trading: charts with overlays, full technical and fundamental analysis, an economic calendar with a news filter, risk-managed orders with mandatory stops and partial profits, an autonomous agent, backtests and an AI analyst.</p></div>
         <div class="mod"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2 12h3v8h14v-8h3L12 3Z"/></svg>Blackout Core</h3><p>Offline reference archive for Linux, Termux, networking and security, plus <code>.deck</code> workspace backups.</p></div>
       </div>
     </div>
@@ -333,9 +333,9 @@ npm start               <span class="c"># production server from dist/</span>
         <h2 style="font-size:32px;margin:0 0 10px">Trading with MetaTrader 5 — risk first, demo first.</h2>
         <p style="color:var(--muted);margin:0">Trade Deck connects to your MetaTrader 5 terminal through an Expert Advisor that ships with Cyberdeck — MetaTrader's own automation mechanism. On top of it sits a risk-first engine, not a get-rich-quick button.</p>
         <ul class="feat">
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Full technical analysis</b> — EMA, RSI, MACD, ADX, ATR, Bollinger, Stochastic, VWAP, support/resistance, daily pivots and candlestick patterns, with four strategies that explain every signal.</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Risk rules the server enforces:</b> a stop-loss on every order, sizing by risk percentage, daily-loss and drawdown halts, break-even and trailing stops.</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>An autonomous agent</b> that decides once per candle and journals every trade and every skipped trade — plus backtests, a trade journal and an AI chart review with Gemini's vision model.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Full technical analysis</b> — EMA 20/50/200, RSI, MACD, Stochastic RSI, Williams %R, CCI, MFI, OBV, ADX, ATR percentile, Bollinger, Donchian, Supertrend, Parabolic SAR, Ichimoku, VWAP, market structure, divergences, a higher-timeframe read, support/resistance, pivots and 20+ candlestick patterns — with four strategies that explain every vote.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Risk rules the server enforces:</b> a stop-loss on every order (blend, ATR, swing or percent), sizing by risk percentage, daily-loss and drawdown halts, daily profit target, trade limit, volatility filter, partial profits, break-even, trailing and time stops.</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Fundamentals and an autonomous agent:</b> Fear &amp; Greed, funding and positioning data, an economic calendar with a news blackout, an agent that decides once per candle and journals every trade and skipped trade — plus backtests with selectable stop types, a trade journal and an AI analyst (chart review, market brief, position check) with Gemini's vision model.</span></li>
           <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg><span><b>Demo by default:</b> a built-in paper broker on live prices, and real-money accounts stay locked until you unlock them for a session.</span></li>
         </ul>
         <p style="color:var(--dim);font-size:13px;margin:14px 0 0">No strategy wins every trade. Trade Deck keeps losses small and measurable; it cannot promise profit and is not financial advice.</p>
@@ -386,10 +386,10 @@ npm start               <span class="c"># production server from dist/</span>
       <div class="dl">
         <div>
           <div class="kicker">Download</div>
-          <h2>Get Cyberdeck 1.1.0</h2>
+          <h2>Get Cyberdeck 1.2.0</h2>
           <p>One tarball for Linux and Android (Termux). The prebuilt bundle includes everything except Node.js itself, which the installer adds when missing.</p>
           <div class="cta" style="margin-bottom:0">
-            <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.1.0-linux-x64.tar.gz">⬇ cyberdeck-1.1.0-linux-x64.tar.gz</a>
+            <a class="btn btn-primary" href="https://github.com/viral-vision-media/cyberdeck/releases/latest/download/cyberdeck-1.2.0-linux-x64.tar.gz">⬇ cyberdeck-1.2.0-linux-x64.tar.gz</a>
             <a class="btn btn-ghost" href="https://github.com/viral-vision-media/cyberdeck/releases" target="_blank" rel="noopener">All releases</a>
           </div>
           <div class="req">Requires Node.js 20+ and a modern browser. ~1 MB download. MIT licensed.</div>
@@ -397,7 +397,7 @@ npm start               <span class="c"># production server from dist/</span>
         <ul class="dl-list">
           <li><span>Release tarball</span><code>releases/latest/download/…tar.gz</code></li>
           <li><span>Checksum</span><code>…tar.gz.sha256</code></li>
-          <li><span>Source code</span><a href="https://github.com/viral-vision-media/cyberdeck/archive/refs/tags/v1.1.0.zip" target="_blank" rel="noopener">v1.1.0.zip</a></li>
+          <li><span>Source code</span><a href="https://github.com/viral-vision-media/cyberdeck/archive/refs/tags/v1.2.0.zip" target="_blank" rel="noopener">v1.2.0.zip</a></li>
           <li><span>Documentation</span><a href="https://github.com/viral-vision-media/cyberdeck#readme" target="_blank" rel="noopener">README · Linux · Android · Browser</a></li>
           <li><span>Report an issue</span><a href="https://github.com/viral-vision-media/cyberdeck/issues" target="_blank" rel="noopener">GitHub Issues</a></li>
         </ul>

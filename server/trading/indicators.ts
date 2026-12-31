@@ -247,3 +247,227 @@ export function lowest(values: number[], count: number, endIndex = values.length
   for (let i = Math.max(0, endIndex - count + 1); i <= endIndex; i++) l = Math.min(l, values[i]);
   return l;
 }
+
+// ---------------------------------------------------------------- extended indicator set (v1.2)
+
+/** Donchian channels: highest high / lowest low over `period` bars. */
+export function donchian(candles: Candle[], period = 20): { upper: number[]; lower: number[]; middle: number[] } {
+  const n = candles.length;
+  const upper = new Array<number>(n).fill(NaN);
+  const lower = new Array<number>(n).fill(NaN);
+  const middle = new Array<number>(n).fill(NaN);
+  for (let i = period - 1; i < n; i++) {
+    upper[i] = highest(candles.map((c) => c.high), period, i);
+    lower[i] = lowest(candles.map((c) => c.low), period, i);
+    middle[i] = (upper[i] + lower[i]) / 2;
+  }
+  return { upper, lower, middle };
+}
+
+/** Williams %R: 0 at the top of the range, -100 at the bottom. */
+export function williamsR(candles: Candle[], period = 14): number[] {
+  const out = new Array<number>(candles.length).fill(NaN);
+  for (let i = period - 1; i < candles.length; i++) {
+    const hh = highest(candles.map((c) => c.high), period, i);
+    const ll = lowest(candles.map((c) => c.low), period, i);
+    out[i] = hh === ll ? -50 : ((hh - candles[i].close) / (hh - ll)) * -100;
+  }
+  return out;
+}
+
+/** Commodity Channel Index using the mean deviation of the typical price. */
+export function cci(candles: Candle[], period = 20): number[] {
+  const tp = candles.map((c) => (c.high + c.low + c.close) / 3);
+  const out = new Array<number>(candles.length).fill(NaN);
+  for (let i = period - 1; i < candles.length; i++) {
+    const ma = sum(tp, i - period + 1, i) / period;
+    let md = 0;
+    for (let j = i - period + 1; j <= i; j++) md += Math.abs(tp[j] - ma);
+    md /= period;
+    out[i] = md === 0 ? 0 : (tp[i] - ma) / (0.015 * md);
+  }
+  return out;
+}
+
+/** Money Flow Index: RSI weighted by typical price × volume. */
+export function mfi(candles: Candle[], period = 14): number[] {
+  const n = candles.length;
+  const out = new Array<number>(n).fill(NaN);
+  if (n <= period) return out;
+  const pos = new Array<number>(n).fill(0);
+  const neg = new Array<number>(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const tp = (candles[i].high + candles[i].low + candles[i].close) / 3;
+    const prev = (candles[i - 1].high + candles[i - 1].low + candles[i - 1].close) / 3;
+    const flow = tp * candles[i].volume;
+    if (tp > prev) pos[i] = flow;
+    else if (tp < prev) neg[i] = flow;
+  }
+  let p = sum(pos, 1, period);
+  let q = sum(neg, 1, period);
+  out[period] = q === 0 ? 100 : 100 - 100 / (1 + p / q);
+  for (let i = period + 1; i < n; i++) {
+    p += pos[i] - pos[i - period];
+    q += neg[i] - neg[i - period];
+    out[i] = q === 0 ? 100 : 100 - 100 / (1 + p / q);
+  }
+  return out;
+}
+
+/** On-Balance Volume: cumulative volume signed by the direction of each close. */
+export function obv(candles: Candle[]): number[] {
+  const out = new Array<number>(candles.length).fill(0);
+  for (let i = 1; i < candles.length; i++) {
+    const change = candles[i].close > candles[i - 1].close ? candles[i].volume : candles[i].close < candles[i - 1].close ? -candles[i].volume : 0;
+    out[i] = out[i - 1] + change;
+  }
+  return out;
+}
+
+/** Stochastic RSI: where the RSI sits inside its own recent range (0..1). */
+export function stochRsi(closes: number[], rsiPeriod = 14, stochPeriod = 14, smooth = 3): number[] {
+  const r = rsi(closes, rsiPeriod);
+  const out = new Array<number>(closes.length).fill(NaN);
+  const raw = new Array<number>(closes.length).fill(NaN);
+  for (let i = rsiPeriod + stochPeriod - 2; i < closes.length; i++) {
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let j = i - stochPeriod + 1; j <= i; j++) {
+      hi = Math.max(hi, r[j]);
+      lo = Math.min(lo, r[j]);
+    }
+    raw[i] = hi === lo ? 0.5 : (r[i] - lo) / (hi - lo);
+  }
+  for (let i = rsiPeriod + stochPeriod - 2 + smooth - 1; i < closes.length; i++) out[i] = sum(raw, i - smooth + 1, i) / smooth;
+  return out;
+}
+
+export interface Ichimoku {
+  tenkan: number[];
+  kijun: number[];
+  senkouA: number[];
+  senkouB: number[];
+  /** true when the lagging span (close vs. 26 bars ago) is above price. */
+  chikouAbove: boolean;
+  displacement: number;
+}
+
+/** Ichimoku Kinko Hyo (9, 26, 52). Cloud lines are displaced forward as in the original definition. */
+export function ichimoku(candles: Candle[], tenkanPeriod = 9, kijunPeriod = 26, senkouPeriod = 52, displacement = 26): Ichimoku {
+  const n = candles.length;
+  const tenkan = new Array<number>(n).fill(NaN);
+  const kijun = new Array<number>(n).fill(NaN);
+  const rawA = new Array<number>(n).fill(NaN);
+  const rawB = new Array<number>(n).fill(NaN);
+  const highs = candles.map((c) => c.high);
+  const lows = candles.map((c) => c.low);
+  for (let i = 0; i < n; i++) {
+    if (i >= tenkanPeriod - 1) tenkan[i] = (highest(highs, tenkanPeriod, i) + lowest(lows, tenkanPeriod, i)) / 2;
+    if (i >= kijunPeriod - 1) {
+      kijun[i] = (highest(highs, kijunPeriod, i) + lowest(lows, kijunPeriod, i)) / 2;
+      if (!Number.isNaN(tenkan[i])) rawA[i] = (tenkan[i] + kijun[i]) / 2;
+    }
+    if (i >= senkouPeriod - 1) rawB[i] = (highest(highs, senkouPeriod, i) + lowest(lows, senkouPeriod, i)) / 2;
+  }
+  const senkouA = new Array<number>(n).fill(NaN);
+  const senkouB = new Array<number>(n).fill(NaN);
+  for (let i = 0; i < n; i++) {
+    const src = i - displacement;
+    if (src >= 0) {
+      senkouA[i] = rawA[src];
+      senkouB[i] = rawB[src];
+    }
+  }
+  const last = n - 1;
+  const chikouAbove = last - displacement >= 0 && candles[last].close > candles[last - displacement].close;
+  return { tenkan, kijun, senkouA, senkouB, chikouAbove, displacement };
+}
+
+export interface Psar {
+  value: number[];
+  /** +1 while the trend is up (SAR below price), -1 while down. */
+  trend: number[];
+}
+
+/** Wilder's Parabolic SAR. */
+export function psar(candles: Candle[], afStep = 0.02, afMax = 0.2): Psar {
+  const n = candles.length;
+  const value = new Array<number>(n).fill(NaN);
+  const trend = new Array<number>(n).fill(0);
+  if (n < 3) return { value, trend };
+  let up = candles[1].close >= candles[0].close;
+  let sar = up ? candles[0].low : candles[0].high;
+  let ep = up ? candles[1].high : candles[1].low;
+  let af = afStep;
+  value[1] = sar;
+  trend[1] = up ? 1 : -1;
+  for (let i = 2; i < n; i++) {
+    const c = candles[i];
+    sar = sar + af * (ep - sar);
+    sar = up ? Math.min(sar, candles[i - 1].low, candles[i - 2].low) : Math.max(sar, candles[i - 1].high, candles[i - 2].high);
+    if (up) {
+      if (c.low < sar) {
+        up = false;
+        sar = ep;
+        ep = c.low;
+        af = afStep;
+      } else if (c.high > ep) {
+        ep = c.high;
+        af = Math.min(afMax, af + afStep);
+      }
+    } else if (c.high > sar) {
+      up = true;
+      sar = ep;
+      ep = c.high;
+      af = afStep;
+    } else if (c.low < ep) {
+      ep = c.low;
+      af = Math.min(afMax, af + afStep);
+    }
+    value[i] = sar;
+    trend[i] = up ? 1 : -1;
+  }
+  return { value, trend };
+}
+
+export interface Supertrend {
+  value: number[];
+  /** +1 bullish (line below price), -1 bearish. */
+  direction: number[];
+}
+
+/** Supertrend on ATR(10) with the given multiplier. */
+export function supertrend(candles: Candle[], period = 10, mult = 3): Supertrend {
+  const n = candles.length;
+  const value = new Array<number>(n).fill(NaN);
+  const direction = new Array<number>(n).fill(0);
+  const a = atr(candles, period);
+  let prevFinalUpper = NaN;
+  let prevFinalLower = NaN;
+  for (let i = 0; i < n; i++) {
+    if (Number.isNaN(a[i])) continue;
+    const hl2 = (candles[i].high + candles[i].low) / 2;
+    const upper = hl2 + mult * a[i];
+    const lower = hl2 - mult * a[i];
+    const finalUpper = Number.isNaN(prevFinalUpper) || upper < prevFinalUpper || candles[i - 1].close > prevFinalUpper ? upper : prevFinalUpper;
+    const finalLower = Number.isNaN(prevFinalLower) || lower > prevFinalLower || candles[i - 1].close < prevFinalLower ? lower : prevFinalLower;
+    let dir: number;
+    if (i === 0 || Number.isNaN(prevFinalUpper) || Number.isNaN(prevFinalLower)) dir = candles[i].close >= hl2 ? 1 : -1;
+    else if (prevFinalUpper === value[i - 1]) dir = candles[i].close > finalUpper ? 1 : -1; // was in a downtrend
+    else dir = candles[i].close < finalLower ? -1 : 1; // was in an uptrend
+    direction[i] = dir;
+    value[i] = dir === 1 ? finalLower : finalUpper;
+    prevFinalUpper = finalUpper;
+    prevFinalLower = finalLower;
+  }
+  return { value, direction };
+}
+
+/** Percentile rank (0..1) of the last value inside the trailing `window` values of its own series. */
+export function percentileRank(series: number[], window = 100): number {
+  const values = series.filter((v) => !Number.isNaN(v)).slice(-window);
+  if (values.length < 10) return NaN;
+  const last = values[values.length - 1];
+  const below = values.filter((v) => v <= last).length;
+  return below / values.length;
+}

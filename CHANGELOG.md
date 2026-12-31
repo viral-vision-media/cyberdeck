@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0 — 2026-12-31
+
+### Trade Deck: analysis
+- Extended indicator set: Ichimoku (9, 26, 52) with cloud and Chikou span, Supertrend, Parabolic SAR, Donchian channel, Williams %R, CCI, Money Flow Index, On-Balance Volume trend, Stochastic RSI, ATR percentile and Bollinger squeeze detection
+- RSI and MACD divergences against price swings, market-structure labelling (HH/HL/LH/LL with equal-top/bottom tolerance), 20+ candlestick patterns (harami, piercing line, dark cloud cover, tweezers, three inside up/down, rising/falling three methods, …)
+- Higher-timeframe analysis (15m→1h, 1h→4h, 4h→1d, …) feeds the confluence score and the chart review; the UI shows a second chart and an indicator grid with bias colouring
+- Chart overlays (Bollinger, EMA200, Supertrend, Ichimoku, Parabolic SAR, VWAP) with an RSI or MACD sub-pane
+
+### Trade Deck: fundamentals
+- Fear & Greed index, funding rate, open interest, long/short and taker ratios for crypto symbols; economic calendar from MetaTrader's built-in calendar (new EA `calendar` command, trade-server time converted to UTC) or Finnhub (`FINNHUB_API_KEY`)
+- Sentiment score blended into the confluence score with a configurable weight; news blackout that blocks new entries around high-impact events; honest "not available" states when a source fails
+
+### Trade Deck: trade management
+- Stop types: blend (default), ATR only, swing, fixed percent — also selectable in backtests
+- Partial close at a configurable R trigger, configurable break-even and trailing triggers and distance, time stop after N bars, daily profit target, max trades per day, volatility (ATR%) filter, slippage deviation for MetaTrader
+- Expert Advisor: partial close (`lots` on `close`), `deviation` on `order`, swap and margin data in `symbol` output
+- AI analyst: market brief (text) and per-position hold / close / tighten review; chart review now receives both timeframes plus the fundamental context and reports patterns, key levels and timeframe alignment
+
+### Platform
+- 15 new tests (67 total), including engine-level time-stop and partial-close cycles and fundamentals fixtures
+
 ## 1.1.0 — 2026-12-31
 
 ### Trade Deck (new module)

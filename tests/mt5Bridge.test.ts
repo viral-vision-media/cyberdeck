@@ -61,6 +61,8 @@ function cannedAnswer(cmd: { method: string; params: Record<string, string> }): 
       return { retcode: 10009, message: 'Done', deal: 9001, order: 9002, price: 1.1003, volume: Number(cmd.params.lots), position: 9003 };
     case 'close':
       return { retcode: 10009, message: 'Done', deal: 9004 };
+    case 'calendar':
+      return { events: [{ time: 1760000000, currency: 'USD', name: 'Nonfarm Payrolls', importance: 'high', forecast: 180000, previous: 175000 }, { time: 1760003600, currency: 'EUR', name: 'CPI Flash', importance: 'medium', actual: 2.1 }] };
     case 'modify':
       return { retcode: 10016, message: 'Invalid stops' };
     case 'closeall':
@@ -137,6 +139,26 @@ test('typed helpers round-trip through a mock terminal and errors surface as rej
   assert.deepEqual(await bridge.closeAll(770077), { closed: 2, failed: 1 });
   const sent = ea.received.find((c) => c.method === 'closeall');
   assert.equal(sent?.params.magic, '770077');
+  // v1.2 additions: partial close, slippage deviation, swap data and the terminal calendar.
+  assert.equal((await bridge.close(777, 0.05)).ok, true);
+  assert.equal(ea.received.filter((c) => c.method === 'close').at(-1)?.params.lots, '0.05', 'a partial close carries the volume');
+  assert.equal((await bridge.close(777)).ok, true);
+  assert.equal(ea.received.filter((c) => c.method === 'close').at(-1)?.params.lots, undefined, 'a full close sends no volume');
+  await bridge.marketOrder({ symbol: 'EURUSD', side: 'sell', lots: 0.1, sl: 1.12, tp: 1.09, magic: 770077, comment: 'x', deviation: 45 });
+  assert.equal(ea.received.filter((c) => c.method === 'order').at(-1)?.params.deviation, '45');
+  assert.equal(toSymbolInfo({ symbol: 'EURUSD', swapLong: -2.5, swapShort: 1.25 }).swapLong, -2.5);
+  assert.equal(toSymbolInfo({ symbol: 'EURUSD' }).swapShort, undefined, 'paper symbols carry no swap');
+  const calendar = await bridge.calendar(['USD', 'EUR'], 48, 12);
+  const cal = ea.received.find((c) => c.method === 'calendar');
+  assert.equal(cal?.params.currencies, 'USD,EUR');
+  assert.equal(cal?.params.ahead, '48');
+  assert.equal(cal?.params.back, '12');
+  assert.equal(calendar.length, 2);
+  assert.equal(calendar[0].importance, 'high');
+  assert.equal(calendar[0].currency, 'USD');
+  assert.equal(calendar[0].actual, undefined, 'unset values stay undefined');
+  assert.equal(calendar[1].actual, 2.1);
+  assert.equal(calendar[1].importance, 'medium');
   ea.socket.destroy();
   await waitFor(() => !bridge.status().connected);
   await assert.rejects(bridge.getAccount(), /not connected/);

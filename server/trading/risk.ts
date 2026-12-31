@@ -23,6 +23,23 @@ export const DEFAULT_CONFIG: AgentConfig = {
   sessionStartHour: 0,
   sessionEndHour: 24,
   intervalSec: 15,
+  stopType: 'blend',
+  stopPct: 1.5,
+  partialClose: true,
+  partialPct: 50,
+  partialTriggerR: 1,
+  breakevenTriggerR: 1,
+  trailStartR: 1,
+  trailAtrMult: 1.5,
+  maxBarsInTrade: 0,
+  maxDailyProfitPct: 0,
+  maxTradesPerDay: 0,
+  minAtrPct: 0,
+  maxAtrPct: 0,
+  newsBlackoutMin: 30,
+  useFundamentals: true,
+  fundamentalWeight: 0.15,
+  deviation: 30,
 };
 
 /** Hard limits enforced by the server whatever the client sends. */
@@ -38,6 +55,20 @@ export const LIMITS = {
   cooldownAfterLosses: { min: 0, max: 10 },
   cooldownMinutes: { min: 1, max: 1440 },
   intervalSec: { min: 5, max: 300 },
+  stopPct: { min: 0.1, max: 20 },
+  partialPct: { min: 5, max: 90 },
+  partialTriggerR: { min: 0.3, max: 5 },
+  breakevenTriggerR: { min: 0.3, max: 5 },
+  trailStartR: { min: 0.3, max: 5 },
+  trailAtrMult: { min: 0.5, max: 6 },
+  maxBarsInTrade: { min: 0, max: 500 },
+  maxDailyProfitPct: { min: 0, max: 100 },
+  maxTradesPerDay: { min: 0, max: 100 },
+  minAtrPct: { min: 0, max: 10 },
+  maxAtrPct: { min: 0, max: 20 },
+  newsBlackoutMin: { min: 0, max: 240 },
+  fundamentalWeight: { min: 0, max: 0.5 },
+  deviation: { min: 1, max: 500 },
 };
 
 const num = (v: unknown, fallback: number, lo: number, hi: number): number => {
@@ -67,7 +98,14 @@ export function sanitizeConfig(input: unknown): AgentConfig {
   c.cooldownAfterLosses = Math.round(num(raw.cooldownAfterLosses, c.cooldownAfterLosses, 0, LIMITS.cooldownAfterLosses.max));
   c.cooldownMinutes = Math.round(num(raw.cooldownMinutes, c.cooldownMinutes, LIMITS.cooldownMinutes.min, LIMITS.cooldownMinutes.max));
   c.intervalSec = Math.round(num(raw.intervalSec, c.intervalSec, LIMITS.intervalSec.min, LIMITS.intervalSec.max));
-  for (const key of ['breakeven', 'trailing', 'exitOnOpposite'] as const) if (typeof raw[key] === 'boolean') c[key] = raw[key];
+  c.stopType = ['blend', 'atr', 'swing', 'percent'].includes(String(raw.stopType)) ? (raw.stopType as AgentConfig['stopType']) : c.stopType;
+  for (const key of ['stopPct', 'partialPct', 'partialTriggerR', 'breakevenTriggerR', 'trailStartR', 'trailAtrMult', 'maxBarsInTrade', 'maxDailyProfitPct', 'maxTradesPerDay', 'minAtrPct', 'maxAtrPct', 'newsBlackoutMin', 'fundamentalWeight', 'deviation'] as const) {
+    const lim = LIMITS[key];
+    const value = num(raw[key], c[key], lim.min, lim.max);
+    c[key] = key === 'maxBarsInTrade' || key === 'maxTradesPerDay' || key === 'newsBlackoutMin' || key === 'deviation' ? Math.round(value) : value;
+  }
+  if (c.maxAtrPct > 0 && c.minAtrPct > c.maxAtrPct) c.maxAtrPct = c.minAtrPct;
+  for (const key of ['breakeven', 'trailing', 'exitOnOpposite', 'partialClose', 'useFundamentals'] as const) if (typeof raw[key] === 'boolean') c[key] = raw[key];
   const start = Math.round(num(raw.sessionStartHour, 0, 0, 23));
   const end = Math.round(num(raw.sessionEndHour, 24, 1, 24));
   if (start < end) {
@@ -143,6 +181,9 @@ export interface LimitsInput {
   consecutiveLosses: number;
   cooldownUntil: number;
   now: Date;
+  tradesToday?: number;
+  atrPct?: number;
+  newsRisk?: boolean;
 }
 
 export type Verdict = { ok: true } | { ok: false; reason: string };
@@ -158,6 +199,16 @@ export function checkLimits(input: LimitsInput): Verdict {
   const hour = input.now.getUTCHours();
   if (hour < c.sessionStartHour || hour >= c.sessionEndHour) return { ok: false, reason: 'Outside the configured trading session' };
   if (c.maxSpreadPoints > 0 && input.spreadPoints > c.maxSpreadPoints) return { ok: false, reason: `Spread ${input.spreadPoints} points is wider than the ${c.maxSpreadPoints}-point limit` };
+  if (c.maxTradesPerDay > 0 && (input.tradesToday ?? 0) >= c.maxTradesPerDay) return { ok: false, reason: `Daily trade limit reached (${c.maxTradesPerDay})` };
+  if (c.newsBlackoutMin > 0 && input.newsRisk) return { ok: false, reason: 'High-impact economic event within the news blackout window' };
+  if (input.atrPct !== undefined && Number.isFinite(input.atrPct)) {
+    if (c.minAtrPct > 0 && input.atrPct < c.minAtrPct) return { ok: false, reason: `Volatility too low (ATR ${input.atrPct.toFixed(2)}% < ${c.minAtrPct}%)` };
+    if (c.maxAtrPct > 0 && input.atrPct > c.maxAtrPct) return { ok: false, reason: `Volatility too high (ATR ${input.atrPct.toFixed(2)}% > ${c.maxAtrPct}%)` };
+  }
+  if (c.maxDailyProfitPct > 0 && dayStartEquity > 0) {
+    const dayGainPct = ((equity - dayStartEquity) / dayStartEquity) * 100;
+    if (dayGainPct >= c.maxDailyProfitPct) return { ok: false, reason: `Daily profit target reached (${dayGainPct.toFixed(2)}% ≥ ${c.maxDailyProfitPct}%)` };
+  }
   if (!(equity > 0) || !(balance > 0)) return { ok: false, reason: 'Account has no equity' };
   if (dayStartEquity > 0) {
     const dayLossPct = ((dayStartEquity - equity) / dayStartEquity) * 100;
@@ -170,25 +221,56 @@ export function checkLimits(input: LimitsInput): Verdict {
   return { ok: true };
 }
 
-/** Returns the modified stop (or the current one when no change is warranted). Longs only pass `side: 'buy'`. */
-export function manageStop(side: Side, entry: number, currentSl: number, price: number, initialRisk: number, atrValue: number, opts: { breakeven: boolean; trailing: boolean }): { sl: number; changed: boolean; reason?: string } {
+export interface ManageOptions {
+  breakeven: boolean;
+  trailing: boolean;
+  breakevenTriggerR?: number;
+  trailStartR?: number;
+  trailAtrMult?: number;
+}
+
+/** Returns the modified stop (or the current one when no change is warranted). Never loosens a stop. */
+export function manageStop(side: Side, entry: number, currentSl: number, price: number, initialRisk: number, atrValue: number, opts: ManageOptions): { sl: number; changed: boolean; reason?: string } {
   if (!(initialRisk > 0) || !(atrValue > 0)) return { sl: currentSl, changed: false };
   const sign = side === 'buy' ? 1 : -1;
   const profit = (price - entry) * sign;
+  const beTrigger = opts.breakevenTriggerR ?? 1;
+  const trailTrigger = opts.trailStartR ?? 1;
+  const trailMult = opts.trailAtrMult ?? 1.5;
   let sl = currentSl;
   let reason: string | undefined;
-  if (opts.breakeven && profit >= initialRisk && (sl - entry) * sign < 0) {
+  if (opts.breakeven && profit >= initialRisk * beTrigger && (sl - entry) * sign < 0) {
     sl = entry + sign * atrValue * 0.1;
-    reason = 'Stop moved to break-even after 1R';
+    reason = `Stop moved to break-even after ${beTrigger}R`;
   }
-  if (opts.trailing && profit >= initialRisk) {
-    const trail = price - sign * atrValue * 1.5;
+  if (opts.trailing && profit >= initialRisk * trailTrigger) {
+    const trail = price - sign * atrValue * trailMult;
     if ((trail - sl) * sign > 0) {
       sl = trail;
       reason = reason ?? 'Trailing stop followed the price';
     }
   }
   return { sl, changed: (sl - currentSl) * sign > 1e-12, reason };
+}
+
+export interface PartialCloseResult {
+  close: boolean;
+  lots: number;
+  reason: string;
+}
+
+/** Decide whether part of a position should be banked at the partial-profit trigger. */
+export function partialCloseDecision(p: { side: Side; openPrice: number; volume: number; price: number; initialRisk: number; alreadyReduced: boolean }, cfg: Pick<AgentConfig, 'partialClose' | 'partialPct' | 'partialTriggerR'>, info: Pick<SymbolInfo, 'volumeMin' | 'volumeStep'>): PartialCloseResult {
+  const skip = (reason: string): PartialCloseResult => ({ close: false, lots: 0, reason });
+  if (!cfg.partialClose) return skip('Partial close disabled');
+  if (p.alreadyReduced) return skip('Already reduced');
+  if (!(p.initialRisk > 0)) return skip('No risk reference');
+  const profit = (p.price - p.openPrice) * (p.side === 'buy' ? 1 : -1);
+  if (profit < p.initialRisk * cfg.partialTriggerR) return skip('Below the partial-profit trigger');
+  const desired = roundLots((p.volume * cfg.partialPct) / 100, info.volumeStep, 0, p.volume);
+  const remaining = roundLots(p.volume - desired, info.volumeStep, 0, p.volume);
+  if (desired < info.volumeMin || remaining < info.volumeMin) return skip('Position too small to split');
+  return { close: true, lots: desired, reason: `Banking ${(((desired / p.volume) * 100)).toFixed(0)}% after ${cfg.partialTriggerR}R` };
 }
 
 /** Guard for real-money accounts: trading stays blocked until the owner explicitly unlocks it for this server session. */

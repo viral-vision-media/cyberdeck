@@ -37,8 +37,8 @@ test('candlestick patterns: hammer, bullish engulfing and three white soldiers a
   assert.ok(engulf.some((p) => p.name === 'Bullish engulfing'));
   const soldiers = detectPatterns([...base, candle(10, 10.6, 9.9, 10.5), candle(10.5, 11.2, 10.4, 11.1), candle(11.1, 11.8, 11.0, 11.7)]);
   assert.ok(soldiers.some((p) => p.name === 'Three white soldiers'));
-  const none = detectPatterns(base);
-  assert.deepEqual(none, []);
+  const flat = detectPatterns(base);
+  assert.deepEqual(flat.filter((p) => p.bias !== 'neutral'), [], 'small-bodied flat bars carry no directional pattern');
 });
 
 test('swing levels cluster around the obvious turns of a zig-zag', () => {

@@ -57,6 +57,9 @@ export interface SymbolInfo {
   /** Broker's minimum distance for stop orders, in points. */
   stopsLevelPoints: number;
   spreadPoints: number;
+  /** Overnight swap for long and short positions (MetaTrader only), in account currency per lot. */
+  swapLong?: number;
+  swapShort?: number;
 }
 
 export interface AccountInfo {
@@ -115,6 +118,33 @@ export interface Pattern {
   confidence: number;
 }
 
+export interface Divergence {
+  kind: 'bullish' | 'bearish';
+  indicator: 'RSI' | 'MACD';
+  firstTime: number;
+  secondTime: number;
+  /** 0..1 — larger oscillator gaps and more recent occurrences score higher. */
+  strength: number;
+  detail: string;
+}
+
+export interface MarketStructure {
+  state: 'uptrend' | 'downtrend' | 'range';
+  lastSwingHigh?: { price: number; index: number };
+  lastSwingLow?: { price: number; index: number };
+  labels: string[];
+  note: string;
+}
+
+export interface HigherTimeframe {
+  timeframe: Timeframe;
+  trend: 'up' | 'down' | 'flat';
+  ema20: number;
+  ema50: number;
+  rsi: number;
+  close: number;
+}
+
 export interface IndicatorSnapshot {
   close: number;
   ema20: number;
@@ -137,6 +167,28 @@ export interface IndicatorSnapshot {
   vwap: number;
   roc10: number;
   volumeSma20: number;
+  /** v1.2 additions */
+  williamsR: number;
+  cci: number;
+  mfi: number;
+  stochRsi: number;
+  obvTrend: 'up' | 'down' | 'flat';
+  donchianUpper: number;
+  donchianLower: number;
+  supertrend: number;
+  supertrendDir: number;
+  psar: number;
+  psarDir: number;
+  ichimokuTenkan: number;
+  ichimokuKijun: number;
+  ichimokuCloud: 'bullish' | 'bearish' | 'none';
+  ichimokuChikouAbove: boolean;
+  /** Percentile of the current ATR inside its own 100-bar history (0..1). */
+  atrPercentile: number;
+  /** Bollinger width percentile below 20% — a volatility squeeze often precedes a range expansion. */
+  squeeze: boolean;
+  /** ATR as a percentage of price. */
+  atrPct: number;
 }
 
 export interface Analysis {
@@ -149,6 +201,9 @@ export interface Analysis {
   resistances: number[];
   pivots: Record<string, number>;
   patterns: Pattern[];
+  divergences: Divergence[];
+  structure: MarketStructure;
+  mtf?: HigherTimeframe;
   /** -1 (strong sell) .. +1 (strong buy) */
   score: number;
   signals: Record<StrategyId, Signal>;
@@ -191,6 +246,36 @@ export interface AgentConfig {
   sessionEndHour: number;
   /** Interval in seconds between agent cycles. */
   intervalSec: number;
+  /** v1.2 trade management */
+  stopType: 'blend' | 'atr' | 'swing' | 'percent';
+  /** Stop distance in percent of price (percent stop type). */
+  stopPct: number;
+  /** Close part of the position once it has moved `partialTriggerR` in favour, then keep the rest running. */
+  partialClose: boolean;
+  partialPct: number;
+  partialTriggerR: number;
+  /** Move the stop to break-even after this many R. */
+  breakevenTriggerR: number;
+  /** Start trailing after this many R. */
+  trailStartR: number;
+  /** Chandelier distance in ATRs. */
+  trailAtrMult: number;
+  /** Close a position that has not reached 1R after this many bars (0 = off). */
+  maxBarsInTrade: number;
+  /** Stop opening trades for the day once equity is this far above the day's start (0 = off). */
+  maxDailyProfitPct: number;
+  /** Maximum new positions per day (0 = unlimited). */
+  maxTradesPerDay: number;
+  /** Only trade when ATR as a percentage of price lies inside this range (0 = no bound). */
+  minAtrPct: number;
+  maxAtrPct: number;
+  /** Minutes around high-impact calendar events during which no new positions open. */
+  newsBlackoutMin: number;
+  useFundamentals: boolean;
+  /** Weight of the sentiment score when blending it into the technical score (0..0.5). */
+  fundamentalWeight: number;
+  /** Maximum slippage in points accepted on MetaTrader orders. */
+  deviation: number;
 }
 
 export interface JournalEntry {

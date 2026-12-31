@@ -22,6 +22,8 @@ export interface Broker {
   tick(symbol: string): Promise<Tick>;
   open(req: OpenRequest): Promise<OrderResult>;
   close(ticket: number): Promise<OrderResult>;
+  /** Close part of a position (banking profit while the rest keeps running). */
+  closePartial(ticket: number, lots: number): Promise<OrderResult>;
   modify(ticket: number, sl: number, tp: number): Promise<OrderResult>;
   closeAll(): Promise<{ closed: number; failed: number }>;
 }
@@ -40,6 +42,8 @@ export function validateStops(side: Side, entry: number, sl: number, tp: number)
 
 export class Mt5Broker implements Broker {
   readonly mode = 'mt5' as const;
+  /** Maximum slippage in points accepted on orders. */
+  deviation = 30;
   constructor(private bridge: Mt5Bridge) {}
 
   async account(): Promise<AccountInfo> {
@@ -60,10 +64,13 @@ export class Mt5Broker implements Broker {
     return this.bridge.tick(symbol);
   }
   open(req: OpenRequest): Promise<OrderResult> {
-    return this.bridge.marketOrder({ ...req, magic: AGENT_MAGIC });
+    return this.bridge.marketOrder({ ...req, magic: AGENT_MAGIC, deviation: this.deviation });
   }
   close(ticket: number): Promise<OrderResult> {
     return this.bridge.close(ticket);
+  }
+  closePartial(ticket: number, lots: number): Promise<OrderResult> {
+    return this.bridge.close(ticket, lots);
   }
   modify(ticket: number, sl: number, tp: number): Promise<OrderResult> {
     return this.bridge.modify(ticket, sl, tp);
@@ -203,18 +210,29 @@ export class PaperBroker implements Broker {
     return Promise.resolve(this.closeSync(ticket));
   }
 
-  closeSync(ticket: number): OrderResult {
+  closeSync(ticket: number, lots?: number): OrderResult {
     const p = this.positionsMap.get(ticket);
     if (!p) return { ok: false, retcode: 10036, message: `Position ${ticket} not found` };
     const price = this.prices.get(p.symbol);
     if (!price) return { ok: false, retcode: 0, message: `No price for ${p.symbol}` };
     const slip = p.side === 'buy' ? 1 - this.costBps / 10_000 : 1 + this.costBps / 10_000;
     const exit = (p.side === 'buy' ? price.bid : price.ask) * slip;
-    const profit = (exit - p.openPrice) * (p.side === 'buy' ? 1 : -1) * p.volume;
+    const partial = lots !== undefined && lots > 0 && lots < p.volume - 1e-12;
+    const volume = partial ? lots : p.volume;
+    const profit = (exit - p.openPrice) * (p.side === 'buy' ? 1 : -1) * volume;
     this.balanceValue += profit;
+    if (partial) {
+      p.volume = Number((p.volume - volume).toFixed(8));
+      this.onDeal?.({ ticket, symbol: p.symbol, side: p.side, entry: 'partial', volume, price: exit, profit, magic: AGENT_MAGIC });
+      return { ok: true, retcode: 10009, message: 'Paper partial close', deal: ticket, order: ticket, price: exit, volume, positionTicket: ticket };
+    }
     this.positionsMap.delete(ticket);
-    this.onDeal?.({ ticket, symbol: p.symbol, side: p.side, entry: 'out', volume: p.volume, price: exit, profit, magic: AGENT_MAGIC });
-    return { ok: true, retcode: 10009, message: 'Paper close', deal: ticket, order: ticket, price: exit, volume: p.volume, positionTicket: ticket };
+    this.onDeal?.({ ticket, symbol: p.symbol, side: p.side, entry: 'out', volume, price: exit, profit, magic: AGENT_MAGIC });
+    return { ok: true, retcode: 10009, message: 'Paper close', deal: ticket, order: ticket, price: exit, volume, positionTicket: ticket };
+  }
+
+  closePartial(ticket: number, lots: number): Promise<OrderResult> {
+    return Promise.resolve(this.closeSync(ticket, lots));
   }
 
   async modify(ticket: number, sl: number, tp: number): Promise<OrderResult> {

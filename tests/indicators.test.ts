@@ -99,3 +99,49 @@ test('vwap weights typical price by volume; roc, highest, lowest and last behave
     assert.deepEqual(a, b);
   }
 });
+
+test('extended indicators: donchian, williams %R, CCI, MFI, OBV, stoch RSI keep their documented ranges', async () => {
+  const ext = await import('../server/trading/indicators.js');
+  const rising = Array.from({ length: 80 }, (_, i) => candle(i + 1, i + 3, i, i + 2, 10 + i));
+  const d = ext.donchian(rising, 20);
+  assert.equal(d.upper[79], 82); // highest high of the last 20 bars: (79-19..79) → 79+3 = 82
+  assert.equal(d.lower[79], 60);
+  assert.ok(Number.isNaN(d.upper[18]));
+  const wr = ext.williamsR(rising, 14);
+  assert.ok(wr[79] > -40 && wr[79] <= 0, `williams %R in an uptrend near the top: ${wr[79]}`);
+  const c = ext.cci(rising, 20);
+  assert.ok(c[79] > 0);
+  const m = ext.mfi(rising, 14);
+  assert.equal(m[79], 100, 'every bar up with volume → MFI 100');
+  const o = ext.obv(rising);
+  assert.equal(o[79], 3950, 'every bar closes higher, so all volume (10 + i per bar) is counted positive');
+  const sr = ext.stochRsi(rising.map((x) => x.close), 14, 14, 3);
+  assert.ok(Number.isNaN(sr[26]) && sr[79] === 0.5, `RSI pinned at 100 has no range → stoch RSI falls back to 0.5 (got ${sr[79]})`);
+});
+
+test('ichimoku, parabolic SAR and supertrend agree with the direction of clean trends', async () => {
+  const ext = await import('../server/trading/indicators.js');
+  const up = Array.from({ length: 120 }, (_, i) => candle(100 + i, 101.5 + i, 99.5 + i, 101 + i, 10));
+  const ich = ext.ichimoku(up);
+  assert.ok(ich.tenkan[119] > ich.kijun[119], 'tenkan above kijun in an uptrend');
+  assert.ok(ich.senkouA[119] > ich.senkouB[119], 'bullish cloud');
+  assert.equal(ich.chikouAbove, true);
+  const p = ext.psar(up);
+  assert.equal(p.trend[119], 1);
+  assert.ok(p.value.slice(3).every((v, i) => v <= up[i + 3].low + 1e-9), 'SAR stays at or below the lows while up');
+  const st = ext.supertrend(up);
+  assert.equal(st.direction[119], 1);
+  assert.ok(st.value[119] < up[119].close);
+  const down = up.slice().reverse().map((c, i) => ({ ...c, time: i }));
+  assert.equal(ext.psar(down).trend[119], -1);
+  assert.equal(ext.supertrend(down).direction[119], -1);
+  assert.equal(ext.ichimoku(down).chikouAbove, false);
+});
+
+test('percentileRank locates extremes in a series', async () => {
+  const ext = await import('../server/trading/indicators.js');
+  const s = Array.from({ length: 60 }, (_, i) => i);
+  assert.equal(ext.percentileRank(s, 50), 1);
+  assert.equal(ext.percentileRank(s.slice().reverse(), 50), 1 / 50 + 0, 'lowest value sits at the 2nd percentile');
+  assert.ok(Number.isNaN(ext.percentileRank([1, 2, 3])));
+});

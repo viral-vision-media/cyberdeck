@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_CONFIG, LIMITS, assertAccountTradeable, checkLimits, manageStop, roundLots, sanitizeConfig, sizePosition } from '../server/trading/risk.js';
+import { DEFAULT_CONFIG, LIMITS, assertAccountTradeable, checkLimits, manageStop, partialCloseDecision, roundLots, sanitizeConfig, sizePosition } from '../server/trading/risk.js';
 import type { SymbolInfo } from '../server/trading/types.js';
 
 const info = (over: Partial<SymbolInfo> = {}): SymbolInfo => ({
@@ -108,4 +108,36 @@ test('real-money accounts stay locked until explicitly unlocked', () => {
   assert.equal(assertAccountTradeable({ tradeMode: 'real' }, true).ok, true);
   assert.equal(assertAccountTradeable({ tradeMode: 'demo' }, false).ok, true);
   assert.equal(assertAccountTradeable({ tradeMode: 'contest' }, false).ok, true);
+});
+
+test('v1.2 trade management: configurable triggers, partial profits, daily limits, volatility and news filters', () => {
+  const c = sanitizeConfig({ partialPct: 95, trailAtrMult: 99, stopType: 'percent', stopPct: 50, newsBlackoutMin: -5, maxTradesPerDay: 3.7 });
+  assert.equal(c.partialPct, LIMITS.partialPct.max);
+  assert.equal(c.trailAtrMult, LIMITS.trailAtrMult.max);
+  assert.equal(c.stopType, 'percent');
+  assert.equal(c.stopPct, LIMITS.stopPct.max);
+  assert.equal(c.newsBlackoutMin, 0);
+  assert.equal(c.maxTradesPerDay, 4);
+  assert.equal(sanitizeConfig({}).stopType, 'blend');
+  // Later break-even trigger: untouched at 1R, moved at 1.5R.
+  assert.equal(manageStop('buy', 100, 95, 105, 5, 1, { breakeven: true, trailing: false, breakevenTriggerR: 1.5 }).changed, false);
+  assert.ok(manageStop('buy', 100, 95, 107.6, 5, 1, { breakeven: true, trailing: false, breakevenTriggerR: 1.5 }).changed);
+  // Wider trailing distance.
+  assert.equal(manageStop('buy', 100, 100.1, 108, 5, 1, { breakeven: true, trailing: true, trailAtrMult: 3 }).sl, 105);
+  const infoSmall = info({ volumeMin: 0.01, volumeStep: 0.01 });
+  const p = partialCloseDecision({ side: 'buy', openPrice: 100, volume: 0.2, price: 105, initialRisk: 5, alreadyReduced: false }, { partialClose: true, partialPct: 50, partialTriggerR: 1 }, infoSmall);
+  assert.deepEqual(p, { close: true, lots: 0.1, reason: 'Banking 50% after 1R' });
+  assert.equal(partialCloseDecision({ side: 'buy', openPrice: 100, volume: 0.2, price: 104, initialRisk: 5, alreadyReduced: false }, { partialClose: true, partialPct: 50, partialTriggerR: 1 }, infoSmall).close, false);
+  assert.equal(partialCloseDecision({ side: 'buy', openPrice: 100, volume: 0.2, price: 105, initialRisk: 5, alreadyReduced: true }, { partialClose: true, partialPct: 50, partialTriggerR: 1 }, infoSmall).close, false, 'a position is reduced only once');
+  assert.equal(partialCloseDecision({ side: 'sell', openPrice: 100, volume: 0.01, price: 95, initialRisk: 5, alreadyReduced: false }, { partialClose: true, partialPct: 50, partialTriggerR: 1 }, infoSmall).close, false, 'too small to split');
+  assert.equal(partialCloseDecision({ side: 'buy', openPrice: 100, volume: 0.2, price: 105, initialRisk: 5, alreadyReduced: false }, { partialClose: false, partialPct: 50, partialTriggerR: 1 }, infoSmall).close, false);
+  const now = new Date('2026-06-01T12:00:00Z');
+  const base = { config: DEFAULT_CONFIG, equity: 10000, balance: 10000, dayStartEquity: 10000, peakEquity: 10000, openPositions: 0, symbolPositions: 0, spreadPoints: 10, consecutiveLosses: 0, cooldownUntil: 0, now };
+  const cfg = { ...DEFAULT_CONFIG, maxTradesPerDay: 2, minAtrPct: 0.5, maxAtrPct: 4, maxDailyProfitPct: 1, newsBlackoutMin: 30 };
+  assert.match((checkLimits({ ...base, config: cfg, tradesToday: 2 }) as { reason: string }).reason, /Daily trade limit/);
+  assert.match((checkLimits({ ...base, config: cfg, atrPct: 0.2 }) as { reason: string }).reason, /too low/);
+  assert.match((checkLimits({ ...base, config: cfg, atrPct: 9 }) as { reason: string }).reason, /too high/);
+  assert.match((checkLimits({ ...base, config: cfg, newsRisk: true }) as { reason: string }).reason, /news blackout/);
+  assert.match((checkLimits({ ...base, config: cfg, equity: 10105 }) as { reason: string }).reason, /Daily profit target/);
+  assert.equal(checkLimits({ ...base, config: cfg, tradesToday: 1, atrPct: 1.2, newsRisk: false, equity: 10050 }).ok, true);
 });

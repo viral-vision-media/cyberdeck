@@ -2,14 +2,16 @@
 import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
-import { analyze } from './analysis.js';
-import { combineReview, aiChartReview, type AiReview } from './aiReview.js';
+import { analyze, computeSnapshot } from './analysis.js';
+import { getLanguage } from './language.js';
+import { aiChartReview, aiMarketBrief, aiPositionReview, combineReview, type AiBrief, type AiPositionVerdict, type AiReview } from './aiReview.js';
 import { Mt5Broker, PaperBroker, AGENT_MAGIC, validateStops, type Broker } from './broker.js';
 import { runBacktest } from './backtest.js';
 import { renderChart } from './chartPng.js';
 import { Mt5Bridge } from './mt5Bridge.js';
 import { paperSymbolInfo, publicRates, publicSymbolInfo, publicTick, PAPER_SYMBOLS } from './publicData.js';
-import { DEFAULT_CONFIG, LIVE_UNLOCK_PHRASE, assertAccountTradeable, checkLimits, sanitizeConfig, sizePosition, manageStop } from './risk.js';
+import { DEFAULT_CONFIG, LIVE_UNLOCK_PHRASE, assertAccountTradeable, checkLimits, manageStop, partialCloseDecision, sanitizeConfig, sizePosition } from './risk.js';
+import { getFundamentals, type Fundamentals } from './fundamentals.js';
 import type { AccountInfo, AgentConfig, Analysis, BacktestResult, BrokerMode, Candle, JournalEntry, OrderResult, Position, Side, SymbolInfo, Tick, Timeframe } from './types.js';
 
 export interface PaperDataSource {
@@ -43,6 +45,7 @@ export interface AgentState {
   dayStartEquity: number;
   dayKey: string;
   lastSignal: Record<string, { action: string; confidence: number; time: number }>;
+  tradesToday: number;
 }
 
 interface Tracked {
@@ -55,6 +58,8 @@ interface Tracked {
   riskMoney?: number;
   atr: number;
   openTime: number;
+  /** Part of the position was already banked at the partial-profit trigger. */
+  reduced?: boolean;
 }
 
 type EngineEvent = { type: 'journal'; entry: JournalEntry } | { type: 'state' } | { type: 'deal'; data: Record<string, unknown> };
@@ -103,6 +108,7 @@ export class TradingEngine {
       dayStartEquity: 0,
       dayKey: '',
       lastSignal: {},
+      tradesToday: 0,
     };
     this.load();
     opts.bridge.on((ev) => {
@@ -225,6 +231,7 @@ export class TradingEngine {
       peakEquity: s.peakEquity,
       dayStartEquity: s.dayStartEquity,
       lastSignal: s.lastSignal,
+      tradesToday: s.tradesToday,
       bridge: this.opts.bridge.status(),
       paperSymbols: this.paperSymbols,
       strategies: ['confluence', 'trend', 'mean-reversion', 'breakout'],
@@ -300,6 +307,8 @@ export class TradingEngine {
     this.state.dayKey = now.toISOString().slice(0, 10);
     this.state.consecutiveLosses = 0;
     this.state.cooldownUntil = 0;
+    this.state.tradesToday = 0;
+    this.mt5.deviation = config.deviation;
     this.decided.clear();
     this.save();
     this.record('info', undefined, `Agent started (${config.broker}, ${config.strategy}, ${config.symbols.join(', ')}, ${config.timeframe}, risk ${config.riskPct}% per trade, account ${account.tradeMode})`);
@@ -346,6 +355,53 @@ export class TradingEngine {
     }
   }
 
+  // ---------------------------------------------------------------- market context
+
+  /** Higher timeframe used for trend confirmation (roughly 4-6× the trading timeframe). */
+  static readonly HTF: Partial<Record<Timeframe, Timeframe>> = { '1m': '15m', '5m': '1h', '15m': '4h', '30m': '4h', '1h': '4h', '4h': '1d', '1d': '1w' };
+
+  private fundamentalsCache = new Map<string, { at: number; value: Fundamentals }>();
+
+  async fundamentalsFor(symbol: string): Promise<Fundamentals> {
+    const hit = this.fundamentalsCache.get(symbol);
+    if (hit && Date.now() - hit.at < 2 * 60_000) return hit.value;
+    const value = await getFundamentals(symbol, { bridge: this.opts.bridge }, { newsBlackoutMin: this.state.config.newsBlackoutMin });
+    this.fundamentalsCache.set(symbol, { at: Date.now(), value });
+    return value;
+  }
+
+  private async context(mode: BrokerMode, symbol: string, timeframe: Timeframe): Promise<{ htfCandles: Candle[]; htfTimeframe: Timeframe | null; fundamentals: Fundamentals | null }> {
+    const htfTimeframe = TradingEngine.HTF[timeframe] ?? null;
+    let htfCandles: Candle[] = [];
+    if (htfTimeframe) {
+      try {
+        const r = await this.rates(mode, symbol, htfTimeframe, 300);
+        htfCandles = this.splitForming(r, htfTimeframe).closed;
+      } catch {
+        htfCandles = [];
+      }
+    }
+    let fundamentals: Fundamentals | null = null;
+    try {
+      fundamentals = await this.fundamentalsFor(symbol);
+    } catch (err) {
+      this.log(`fundamentals unavailable for ${symbol}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return { htfCandles, htfTimeframe, fundamentals };
+  }
+
+  private analysisOptions(c: AgentConfig, ctx: { htfCandles: Candle[]; htfTimeframe: Timeframe | null; fundamentals: Fundamentals | null }) {
+    return {
+      atrStopMult: c.atrStopMult,
+      rr: c.rr,
+      stopType: c.stopType,
+      stopPct: c.stopPct,
+      htf: ctx.htfTimeframe && ctx.htfCandles.length >= 50 ? { timeframe: ctx.htfTimeframe, candles: ctx.htfCandles } : undefined,
+      fundamentalScore: c.useFundamentals && ctx.fundamentals ? ctx.fundamentals.score : undefined,
+      fundamentalWeight: c.fundamentalWeight,
+    };
+  }
+
   private async cycle(): Promise<void> {
     const c = this.state.config;
     const broker = this.broker(c.broker);
@@ -356,6 +412,7 @@ export class TradingEngine {
     if (dayKey !== this.state.dayKey) {
       this.state.dayKey = dayKey;
       this.state.dayStartEquity = equity;
+      this.state.tradesToday = 0;
     }
     this.state.peakEquity = Math.max(this.state.peakEquity || equity, equity);
 
@@ -393,22 +450,42 @@ export class TradingEngine {
       }
       const tick = await this.getTick(c.broker, symbol);
       const { closed } = this.splitForming(rates, c.timeframe);
-      const result = analyze(symbol, c.timeframe, closed, { atrStopMult: c.atrStopMult, rr: c.rr });
+      const ctx = await this.context(c.broker, symbol, c.timeframe);
+      const result = analyze(symbol, c.timeframe, closed, this.analysisOptions(c, ctx));
       if (!result) continue;
       this.lastAnalysis[symbol] = result;
       this.chartCache.set(symbol, closed);
+      if (ctx.htfCandles.length) this.chartCache.set(`${symbol}:${ctx.htfTimeframe}`, ctx.htfCandles);
       const price = tick.bid;
 
-      // 1. Manage what is already open: break-even, trailing, optional signal exits.
+      // 1. Manage what is already open: time stops, partial profits, break-even, trailing, signal exits.
+      let sym: SymbolInfo | null = null;
       for (const p of positions.filter((x) => x.symbol === symbol)) {
-        const info = trackedInfo(this.tracked.get(p.ticket), p);
-        if (c.exitOnOpposite && result.signals[c.strategy].action !== 'hold' && result.signals[c.strategy].action !== p.side) {
+        const tracked = this.tracked.get(p.ticket);
+        const info = trackedInfo(tracked, p);
+        const sign = p.side === 'buy' ? 1 : -1;
+        const profit = (price - p.openPrice) * sign;
+        const barsOpen = (Date.now() - p.openTime * 1000) / (TF_SECONDS[c.timeframe] * 1000);
+        if (c.maxBarsInTrade > 0 && barsOpen >= c.maxBarsInTrade && profit < info.initialRisk * c.breakevenTriggerR) {
           const r = await broker.close(p.ticket);
-          this.record(r.ok ? 'close' : 'error', symbol, r.ok ? `Closed by opposite signal at ${fmt(p.currentPrice)}` : `Could not close ${p.ticket}: ${r.message}`, { profit: p.profit });
+          this.record(r.ok ? 'close' : 'error', symbol, r.ok ? `Time stop: closed after ${Math.round(barsOpen)} bars below ${c.breakevenTriggerR}R` : `Could not close ${p.ticket}: ${r.message}`, { profit: p.profit });
           this.tracked.delete(p.ticket);
           continue;
         }
-        const m = manageStop(p.side, p.openPrice, p.sl, price, info.initialRisk, result.indicators.atr14, { breakeven: c.breakeven, trailing: c.trailing });
+        sym ??= await this.symbolInfo(c.broker, symbol);
+        const partial = partialCloseDecision({ side: p.side, openPrice: p.openPrice, volume: p.volume, price, initialRisk: info.initialRisk, alreadyReduced: Boolean(tracked?.reduced) }, c, sym);
+        if (partial.close) {
+          const r = await broker.closePartial(p.ticket, partial.lots);
+          if (r.ok && tracked) tracked.reduced = true;
+          this.record(r.ok ? 'close' : 'error', symbol, r.ok ? `${partial.reason}: closed ${partial.lots} at ${fmt(r.price || price)}` : `Partial close failed for ${p.ticket}: ${r.message}`, { profit: p.profit, volume: partial.lots, price: r.price || price });
+        }
+        if (c.exitOnOpposite && result.signals[c.strategy].action !== 'hold' && result.signals[c.strategy].action !== p.side) {
+          const r = await broker.close(p.ticket);
+          this.record(r.ok ? 'close' : 'error', symbol, r.ok ? `Closed by opposite signal at ${fmt(price)}` : `Could not close ${p.ticket}: ${r.message}`, { profit: p.profit });
+          this.tracked.delete(p.ticket);
+          continue;
+        }
+        const m = manageStop(p.side, p.openPrice, p.sl, price, info.initialRisk, result.indicators.atr14, { breakeven: c.breakeven, trailing: c.trailing, breakevenTriggerR: c.breakevenTriggerR, trailStartR: c.trailStartR, trailAtrMult: c.trailAtrMult });
         if (m.changed) {
           const r = await broker.modify(p.ticket, m.sl, p.tp);
           managed++;
@@ -432,7 +509,7 @@ export class TradingEngine {
         continue;
       }
       const openForSymbol = positions.filter((p) => p.symbol === symbol).length;
-      const info = await this.symbolInfo(c.broker, symbol);
+      sym ??= await this.symbolInfo(c.broker, symbol);
       const verdict = checkLimits({
         config: c,
         equity,
@@ -441,10 +518,13 @@ export class TradingEngine {
         peakEquity: this.state.peakEquity || equity,
         openPositions: positions.length + opened,
         symbolPositions: openForSymbol,
-        spreadPoints: info.spreadPoints,
+        spreadPoints: sym.spreadPoints,
         consecutiveLosses: this.state.consecutiveLosses,
         cooldownUntil: this.state.cooldownUntil,
         now,
+        tradesToday: this.state.tradesToday,
+        atrPct: result.indicators.atrPct,
+        newsRisk: c.useFundamentals ? (ctx.fundamentals?.newsRisk ?? false) : false,
       });
       if (!verdict.ok) {
         if ('halt' in verdict) this.halt(verdict.reason);
@@ -454,15 +534,15 @@ export class TradingEngine {
       const entry = signal.action === 'buy' ? tick.ask : tick.bid;
       let stop = signal.stop;
       // Respect the broker's minimum stop distance by pushing the stop further away (never closer).
-      const minDistance = info.stopsLevelPoints * info.point;
+      const minDistance = sym.stopsLevelPoints * sym.point;
       if (minDistance > 0 && Math.abs(entry - stop) < minDistance) stop = signal.action === 'buy' ? entry - minDistance : entry + minDistance;
       if (c.aiMode !== 'off') {
-        const review = await this.review(symbol, result, signal, c.timeframe);
+        const review = await this.review(symbol, result, signal, c.timeframe, ctx);
         const combined = combineReview(signal, review, c.aiMode);
         this.record('ai', symbol, combined.note, { reasons: [review.rationale, ...review.risks].filter(Boolean).slice(0, 4) });
         if (!combined.proceed) continue;
       }
-      const sized = sizePosition({ balance: account.balance, riskPct: c.riskPct, entry, stop, info });
+      const sized = sizePosition({ balance: account.balance, riskPct: c.riskPct, entry, stop, info: sym });
       if (!sized.ok) {
         this.record('skip', symbol, `Not traded: ${sized.reason}`);
         continue;
@@ -479,9 +559,11 @@ export class TradingEngine {
         continue;
       }
       const ticket = order.positionTicket ?? order.deal ?? 0;
-      if (ticket) this.tracked.set(ticket, { ticket, symbol, side: signal.action, entry: order.price || entry, initialRisk: Math.abs((order.price || entry) - stop), riskMoney: sized.estimatedRisk, atr: result.indicators.atr14, openTime: Date.now() });
+      if (ticket) this.tracked.set(ticket, { ticket, symbol, side: signal.action, entry: order.price || entry, initialRisk: Math.abs((order.price || entry) - stop), riskMoney: sized.estimatedRisk, atr: result.indicators.atr14, openTime: Math.floor(Date.now() / 1000) });
       opened++;
-      this.record('open', symbol, `${signal.action.toUpperCase()} ${sized.lots} at ${fmt(order.price || entry)} — stop ${fmt(stop)}, target ${fmt(tp)}, risk ${sized.estimatedRisk.toFixed(2)} (${c.riskPct}%)`, {
+      this.state.tradesToday += 1;
+      const context = [result.mtf ? `${result.mtf.timeframe} ${result.mtf.trend}` : null, ctx.fundamentals && c.useFundamentals ? `sentiment ${ctx.fundamentals.score >= 0 ? '+' : ''}${ctx.fundamentals.score.toFixed(2)}` : null].filter(Boolean).join(', ');
+      this.record('open', symbol, `${signal.action.toUpperCase()} ${sized.lots} at ${fmt(order.price || entry)} — stop ${fmt(stop)}, target ${fmt(tp)}, risk ${sized.estimatedRisk.toFixed(2)} (${c.riskPct}%)${context ? ` · ${context}` : ''}`, {
         side: signal.action,
         volume: sized.lots,
         price: order.price || entry,
@@ -493,10 +575,15 @@ export class TradingEngine {
     if (managed) this.emit({ type: 'state' });
   }
 
-  private async review(symbol: string, result: Analysis, signal: Analysis['signals'][keyof Analysis['signals']], timeframe: Timeframe): Promise<AiReview> {
+  private async review(symbol: string, result: Analysis, signal: Analysis['signals'][keyof Analysis['signals']], timeframe: Timeframe, ctx: { htfCandles: Candle[]; htfTimeframe: Timeframe | null; fundamentals: Fundamentals | null }): Promise<AiReview> {
     try {
-      const png = renderChart(this.lastAnalysisCandles(symbol), result.indicators, { symbol, timeframe, signal: { action: signal.action, stop: signal.stop, targets: signal.targets }, supports: result.supports, resistances: result.resistances });
-      return await aiChartReview({ symbol, timeframe, strategy: this.state.config.strategy, analysis: result, signal, chartPng: png });
+      const png = renderChart(this.chartCache.get(symbol) ?? [], result.indicators, { symbol, timeframe, signal: { action: signal.action, stop: signal.stop, targets: signal.targets }, supports: result.supports, resistances: result.resistances });
+      let chartPngHtf: Buffer | undefined;
+      if (ctx.htfTimeframe && ctx.htfCandles.length >= 60) {
+        const htfSnapshot = computeSnapshot(ctx.htfCandles);
+        if (htfSnapshot) chartPngHtf = renderChart(ctx.htfCandles, htfSnapshot, { symbol, timeframe: ctx.htfTimeframe, signal: { action: 'hold' } });
+      }
+      return await aiChartReview({ symbol, timeframe, strategy: this.state.config.strategy, analysis: result, signal, chartPng: png, chartPngHtf, fundamentals: ctx.fundamentals });
     } catch (err) {
       return { available: false, action: 'hold', confidence: 0, agreement: 'neutral', rationale: '', risks: [], invalidation: '', model: '', error: err instanceof Error ? err.message : String(err) };
     }
@@ -504,13 +591,9 @@ export class TradingEngine {
 
   private chartCache = new Map<string, Candle[]>();
 
-  private lastAnalysisCandles(symbol: string): Candle[] {
-    return this.chartCache.get(symbol) ?? [];
-  }
-
   // ---------------------------------------------------------------- manual actions
 
-  async analyze(mode: BrokerMode, symbol: string, timeframe: Timeframe): Promise<{ candles: Candle[]; analysis: Analysis | null; tick: Tick | null }> {
+  async analyze(mode: BrokerMode, symbol: string, timeframe: Timeframe): Promise<{ candles: Candle[]; analysis: Analysis | null; tick: Tick | null; fundamentals: Fundamentals | null; htfCandles: Candle[]; htfTimeframe: Timeframe | null }> {
     const rates = await this.rates(mode, symbol, timeframe, 420);
     let tick: Tick | null = null;
     try {
@@ -518,19 +601,49 @@ export class TradingEngine {
     } catch {
       tick = null;
     }
+    const ctx = await this.context(mode, symbol, timeframe);
     const { closed } = this.splitForming(rates, timeframe);
-    const analysis = analyze(symbol, timeframe, closed, { atrStopMult: this.state.config.atrStopMult, rr: this.state.config.rr });
+    const analysis = analyze(symbol, timeframe, closed, this.analysisOptions(this.state.config, ctx));
     this.chartCache.set(symbol, rates);
+    if (ctx.htfCandles.length) this.chartCache.set(`${symbol}:${ctx.htfTimeframe}`, ctx.htfCandles);
     if (analysis) this.lastAnalysis[symbol] = analysis;
-    return { candles: rates, analysis, tick };
+    return { candles: rates, analysis, tick, fundamentals: ctx.fundamentals, htfCandles: ctx.htfCandles, htfTimeframe: ctx.htfTimeframe };
   }
 
   async reviewNow(mode: BrokerMode, symbol: string, timeframe: Timeframe): Promise<AiReview> {
-    const { analysis } = await this.analyze(mode, symbol, timeframe);
+    const { analysis, fundamentals, htfCandles, htfTimeframe } = await this.analyze(mode, symbol, timeframe);
     if (!analysis) throw new Error('Not enough candles to analyse');
     const signal = analysis.signals[this.state.config.strategy];
     const png = renderChart(this.chartCache.get(symbol) ?? [], analysis.indicators, { symbol, timeframe, signal: { action: signal.action, stop: signal.stop, targets: signal.targets }, supports: analysis.supports, resistances: analysis.resistances });
-    return aiChartReview({ symbol, timeframe, strategy: this.state.config.strategy, analysis, signal, chartPng: png });
+    let chartPngHtf: Buffer | undefined;
+    if (htfTimeframe && htfCandles.length >= 60) {
+      const snap = computeSnapshot(htfCandles);
+      if (snap) chartPngHtf = renderChart(htfCandles, snap, { symbol, timeframe: htfTimeframe, signal: { action: 'hold' } });
+    }
+    return aiChartReview({ symbol, timeframe, strategy: this.state.config.strategy, analysis, signal, chartPng: png, chartPngHtf, htfTimeframe, fundamentals });
+  }
+
+  /** Text-only AI briefing (technicals + fundamentals + open positions). */
+  async marketBrief(mode: BrokerMode, symbol: string, timeframe: Timeframe): Promise<AiBrief> {
+    const { analysis, fundamentals } = await this.analyze(mode, symbol, timeframe);
+    if (!analysis) throw new Error('Not enough candles to analyse');
+    const positions = await this.positions(mode, symbol);
+    return aiMarketBrief({ symbol, timeframe, analysis, fundamentals, openPositions: positions, language: getLanguageName() });
+  }
+
+  /** AI second opinion on one open position. */
+  async positionReview(mode: BrokerMode, ticket: number): Promise<AiPositionVerdict> {
+    const all = await this.positions(mode);
+    const position = all.find((p) => p.ticket === ticket);
+    if (!position) throw new Error('Position not found');
+    const { analysis, fundamentals } = await this.analyze(mode, position.symbol, this.state.config.timeframe);
+    if (!analysis) throw new Error('Not enough candles to analyse');
+    return aiPositionReview({ symbol: position.symbol, timeframe: this.state.config.timeframe, position, analysis, fundamentals });
+  }
+
+  /** Fundamental snapshot for a symbol (cached two minutes). */
+  async fundamentals(symbol: string): Promise<Fundamentals> {
+    return this.fundamentalsFor(symbol);
   }
 
   async chartPng(mode: BrokerMode, symbol: string, timeframe: Timeframe): Promise<Buffer> {
@@ -604,13 +717,13 @@ export class TradingEngine {
     return mode === 'mt5' ? this.opts.bridge.symbols() : this.paperSymbols;
   }
 
-  async backtest(input: { broker: BrokerMode; symbol: string; timeframe: Timeframe; strategy: AgentConfig['strategy']; candles?: number; costBps?: number }): Promise<BacktestResult> {
+  async backtest(input: { broker: BrokerMode; symbol: string; timeframe: Timeframe; strategy: AgentConfig['strategy']; candles?: number; costBps?: number; stopType?: AgentConfig['stopType']; stopPct?: number }): Promise<BacktestResult> {
     const symbol = String(input.symbol || '').trim().toUpperCase();
     const count = Math.min(1000, Math.max(300, Number(input.candles) || 1000));
     const candles = await this.rates(input.broker, symbol, input.timeframe, count);
     const info = await this.symbolInfo(input.broker, symbol);
     const c = this.state.config;
-    const result = runBacktest({ symbol, timeframe: input.timeframe, strategy: input.strategy, candles, riskPct: c.riskPct, atrStopMult: c.atrStopMult, rr: c.rr, breakeven: c.breakeven, trailing: c.trailing, exitOnOpposite: c.exitOnOpposite, costBps: Math.min(50, Math.max(0, Number(input.costBps) ?? 4)), startingEquity: 10_000, info });
+    const result = runBacktest({ symbol, timeframe: input.timeframe, strategy: input.strategy, candles, riskPct: c.riskPct, atrStopMult: c.atrStopMult, rr: c.rr, breakeven: c.breakeven, trailing: c.trailing, exitOnOpposite: c.exitOnOpposite, stopType: input.stopType ?? c.stopType, stopPct: input.stopType === 'percent' ? Math.min(20, Math.max(0.1, Number(input.stopPct) || c.stopPct)) : c.stopPct, costBps: Math.min(50, Math.max(0, Number(input.costBps) ?? 4)), startingEquity: 10_000, info });
     this.record('info', symbol, result.ok ? `Backtest ${input.strategy} on ${result.candles} bars: ${result.stats.trades} trades, win rate ${result.stats.winRate.toFixed(1)}%, net ${result.stats.netProfitPct.toFixed(2)}%, max DD ${result.stats.maxDrawdownPct.toFixed(2)}%` : `Backtest failed: ${result.error}`);
     return result;
   }
@@ -631,6 +744,7 @@ export class TradingEngine {
 
   updateConfig(raw: Record<string, unknown>): AgentConfig {
     this.state.config = sanitizeConfig(raw);
+    this.mt5.deviation = this.state.config.deviation;
     this.save();
     this.emit({ type: 'state' });
     return this.state.config;
@@ -647,6 +761,8 @@ function trackedInfo(t: Tracked | undefined, p: Position): { initialRisk: number
   // Positions opened elsewhere (or after a restart): infer the initial risk from the current stop.
   return { initialRisk: Math.abs(p.openPrice - p.sl) || Math.abs(p.openPrice - p.currentPrice) * 0.5 };
 }
+
+const getLanguageName = (): string => getLanguage().aiName;
 
 const fmt = (v: number, digits?: number): string => {
   if (!Number.isFinite(v)) return 'n/a';

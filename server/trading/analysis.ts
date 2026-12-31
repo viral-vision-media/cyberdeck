@@ -1,7 +1,9 @@
 // Technical analysis: indicator snapshot, candlestick patterns, support/resistance and pivots,
-// four rule-based strategies and a confluence score. Pure functions — no I/O.
-import { adx, atr, bollinger, ema, highest, lowest, macd, roc, rsi, sma, stoch, vwap } from './indicators.js';
-import type { Analysis, Candle, IndicatorSnapshot, Pattern, Side, Signal, StrategyId, Timeframe } from './types.js';
+// divergences, market structure, multi-timeframe context, four rule-based strategies and a
+// confluence score. Pure functions — no I/O.
+import { adx, atr, bollinger, cci, donchian, ema, highest, ichimoku, lowest, macd, mfi, obv, percentileRank, psar, roc, rsi, sma, stoch, stochRsi, supertrend, vwap, williamsR } from './indicators.js';
+import { detectDivergences, detectPatterns, marketStructure, swingPoints } from './structure.js';
+import type { Analysis, Candle, Divergence, HigherTimeframe, IndicatorSnapshot, MarketStructure, Pattern, Side, Signal, StrategyId, Timeframe } from './types.js';
 
 const WARMUP = 60;
 
@@ -12,6 +14,8 @@ export interface Plan {
   targets: number[];
   riskDistance: number;
 }
+
+export type StopType = 'blend' | 'atr' | 'swing' | 'percent';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const valid = (v: number): boolean => typeof v === 'number' && Number.isFinite(v);
@@ -32,6 +36,14 @@ export function computeSnapshot(candles: Candle[]): IndicatorSnapshot | null {
   const st = stoch(candles, 14, 3, 3);
   const dx = adx(candles, 14);
   const vSma = sma(volumes, 20);
+  const obvSeries = obv(candles);
+  const obvSma = sma(obvSeries, 20);
+  const ich = ichimoku(candles);
+  const sar = psar(candles);
+  const stp = supertrend(candles);
+  const don = donchian(candles, 20);
+  const atrPct = valid(a[i]) && closes[i] > 0 ? (a[i] / closes[i]) * 100 : NaN;
+  const widthPct = percentileRank(bb.width, 100);
   return {
     close: closes[i],
     ema20: e20[i],
@@ -54,56 +66,28 @@ export function computeSnapshot(candles: Candle[]): IndicatorSnapshot | null {
     vwap: vwap(candles),
     roc10: roc(closes, 10),
     volumeSma20: vSma[i],
+    williamsR: williamsR(candles, 14)[i],
+    cci: cci(candles, 20)[i],
+    mfi: mfi(candles, 14)[i],
+    stochRsi: stochRsi(closes, 14, 14, 3)[i],
+    obvTrend: valid(obvSma[i]) ? (obvSeries[i] > obvSma[i] ? 'up' : obvSeries[i] < obvSma[i] ? 'down' : 'flat') : 'flat',
+    donchianUpper: don.upper[i],
+    donchianLower: don.lower[i],
+    supertrend: stp.value[i],
+    supertrendDir: stp.direction[i],
+    psar: sar.value[i],
+    psarDir: sar.trend[i],
+    ichimokuTenkan: ich.tenkan[i],
+    ichimokuKijun: ich.kijun[i],
+    ichimokuCloud: valid(ich.senkouA[i]) && valid(ich.senkouB[i]) ? (ich.senkouA[i] > ich.senkouB[i] ? 'bullish' : 'bearish') : 'none',
+    ichimokuChikouAbove: ich.chikouAbove,
+    atrPercentile: percentileRank(a, 100),
+    squeeze: valid(widthPct) && widthPct <= 0.2,
+    atrPct,
   };
 }
 
-// ---------------------------------------------------------------- candlestick patterns
-
-export function detectPatterns(candles: Candle[]): Pattern[] {
-  const n = candles.length;
-  if (n < 5) return [];
-  const out: Pattern[] = [];
-  const c1 = candles[n - 1];
-  const c2 = candles[n - 2];
-  const c3 = candles[n - 3];
-  const body = (c: Candle) => Math.abs(c.close - c.open);
-  const range = (c: Candle) => Math.max(c.high - c.low, 1e-12);
-  const green = (c: Candle) => c.close > c.open;
-  const red = (c: Candle) => c.close < c.open;
-  const upperWick = (c: Candle) => c.high - Math.max(c.open, c.close);
-  const lowerWick = (c: Candle) => Math.min(c.open, c.close) - c.low;
-
-  // Engulfing: the current real body completely covers the previous one, with the opposite colour.
-  if (green(c1) && red(c2) && c1.close >= c2.open && c1.open <= c2.close && body(c1) >= body(c2) * 1.05) {
-    out.push({ name: 'Bullish engulfing', bias: 'bullish', confidence: 0.7 });
-  } else if (red(c1) && green(c2) && c1.open >= c2.close && c1.close <= c2.open && body(c1) >= body(c2) * 1.05) {
-    out.push({ name: 'Bearish engulfing', bias: 'bearish', confidence: 0.7 });
-  }
-  // Hammer / shooting star: small body at one end, long wick (>= 2x body) at the other.
-  if (body(c1) > 0 && lowerWick(c1) >= 2 * body(c1) && upperWick(c1) <= body(c1) * 0.6 && lowerWick(c1) >= range(c1) * 0.5) {
-    out.push({ name: 'Hammer', bias: 'bullish', confidence: 0.6 });
-  } else if (body(c1) > 0 && upperWick(c1) >= 2 * body(c1) && lowerWick(c1) <= body(c1) * 0.6 && upperWick(c1) >= range(c1) * 0.5) {
-    out.push({ name: 'Shooting star', bias: 'bearish', confidence: 0.6 });
-  } else if (body(c1) <= range(c1) * 0.1) {
-    out.push({ name: 'Doji', bias: 'neutral', confidence: 0.4 });
-  }
-  // Inside bar: completely contained in the previous range → consolidation.
-  if (c1.high < c2.high && c1.low > c2.low) out.push({ name: 'Inside bar', bias: 'neutral', confidence: 0.4 });
-  // Three soldiers / three crows.
-  const strong = (c: Candle, g: boolean) => (g ? green(c) : red(c)) && body(c) >= range(c) * 0.6;
-  if (strong(c1, true) && strong(c2, true) && strong(c3, true) && c1.close > c2.close && c2.close > c3.close) {
-    out.push({ name: 'Three white soldiers', bias: 'bullish', confidence: 0.65 });
-  } else if (strong(c1, false) && strong(c2, false) && strong(c3, false) && c1.close < c2.close && c2.close < c3.close) {
-    out.push({ name: 'Three black crows', bias: 'bearish', confidence: 0.65 });
-  }
-  // Morning / evening star: large body, small body, then a body closing past the midpoint of the first.
-  if (red(c3) && body(c3) >= range(c3) * 0.6 && body(c2) <= body(c3) * 0.35 && green(c1) && c1.close > (c3.open + c3.close) / 2) {
-    out.push({ name: 'Morning star', bias: 'bullish', confidence: 0.6 });
-  } else if (green(c3) && body(c3) >= range(c3) * 0.6 && body(c2) <= body(c3) * 0.35 && red(c1) && c1.close < (c3.open + c3.close) / 2) {
-    out.push({ name: 'Evening star', bias: 'bearish', confidence: 0.6 });
-  }
-  return out.slice(0, 4);
-}
+export { detectPatterns, marketStructure, swingPoints };
 
 // ---------------------------------------------------------------- levels
 
@@ -113,20 +97,9 @@ interface Level {
 }
 
 /** Swing highs/lows (fractals with `wing` bars on each side), clustered when closer than half an ATR. */
-export function swingLevels(candles: Candle[], atrValue: number): { supports: number[]; resistances: number[] } {
+export function swingLevels(candles: Candle[], atrValue: number, swings = swingPoints(candles)): { supports: number[]; resistances: number[] } {
   const n = candles.length;
-  const wing = 3;
-  const raw: Level[] = [];
-  for (let i = wing; i < n - wing; i++) {
-    let isHigh = true;
-    let isLow = true;
-    for (let j = 1; j <= wing; j++) {
-      if (candles[i].high <= candles[i - j].high || candles[i].high < candles[i + j].high) isHigh = false;
-      if (candles[i].low >= candles[i - j].low || candles[i].low > candles[i + j].low) isLow = false;
-    }
-    if (isHigh) raw.push({ price: candles[i].high, touches: 1 });
-    if (isLow) raw.push({ price: candles[i].low, touches: 1 });
-  }
+  const raw: Level[] = swings.map((s) => ({ price: s.price, touches: 1 }));
   const tolerance = valid(atrValue) && atrValue > 0 ? atrValue * 0.5 : 0;
   raw.sort((a, b) => a.price - b.price);
   const merged: Level[] = [];
@@ -138,8 +111,9 @@ export function swingLevels(candles: Candle[], atrValue: number): { supports: nu
     } else merged.push({ ...lvl });
   }
   const close = candles[n - 1].close;
-  const supports = merged.filter((l) => l.price < close).sort((a, b) => b.price - a.price).sort((a, b) => b.touches - a.touches);
-  const resistances = merged.filter((l) => l.price > close).sort((a, b) => a.price - b.price).sort((a, b) => b.touches - a.touches);
+  const byTouches = (x: Level, y: Level) => y.touches - x.touches;
+  const supports = merged.filter((l) => l.price < close).sort((a, b) => b.price - a.price).sort(byTouches);
+  const resistances = merged.filter((l) => l.price > close).sort((a, b) => a.price - b.price).sort(byTouches);
   return { supports: supports.slice(0, 3).map((l) => l.price), resistances: resistances.slice(0, 3).map((l) => l.price) };
 }
 
@@ -176,30 +150,53 @@ export function pivotLevels(candles: Candle[], timeframe: Timeframe): Record<str
     c = candles[end].close;
   }
   const p = (h + l + c) / 3;
-  return {
-    P: p,
-    R1: 2 * p - l,
-    S1: 2 * p - h,
-    R2: p + (h - l),
-    S2: p - (h - l),
-    R3: h + 2 * (p - l),
-    S3: l - 2 * (h - p),
-  };
+  return { P: p, R1: 2 * p - l, S1: 2 * p - h, R2: p + (h - l), S2: p - (h - l), R3: h + 2 * (p - l), S3: l - 2 * (h - p) };
+}
+
+/** Trend read on a higher timeframe from its completed candles. */
+export function higherTimeframe(timeframe: Timeframe, candles: Candle[]): HigherTimeframe | null {
+  if (candles.length < 50) return null;
+  const closes = candles.map((c) => c.close);
+  const e20 = ema(closes, 20);
+  const e50 = ema(closes, 50);
+  const r = rsi(closes, 14);
+  const i = closes.length - 1;
+  const trend = valid(e20[i]) && valid(e50[i]) ? (e20[i] > e50[i] && closes[i] > e20[i] ? 'up' : e20[i] < e50[i] && closes[i] < e20[i] ? 'down' : 'flat') : 'flat';
+  return { timeframe, trend, ema20: e20[i], ema50: e50[i], rsi: r[i], close: closes[i] };
 }
 
 // ---------------------------------------------------------------- trade plans
 
-export function buildPlan(side: Side, candles: Candle[], ind: IndicatorSnapshot, opts: { atrStopMult: number; rr: number; targets?: number[] }): Plan {
+export interface PlanOptions {
+  atrStopMult: number;
+  rr: number;
+  targets?: number[];
+  stopType?: StopType;
+  /** Used by the 'percent' stop type. */
+  stopPct?: number;
+}
+
+export function buildPlan(side: Side, candles: Candle[], ind: IndicatorSnapshot, opts: PlanOptions): Plan {
   const n = candles.length;
   const entry = ind.close;
   const a = valid(ind.atr14) ? ind.atr14 : Math.max(entry * 0.005, 1e-9);
+  const sign = side === 'buy' ? 1 : -1;
+  const swingStop = side === 'buy' ? lowest(candles.map((c) => c.low), 5, n - 1) - 0.3 * a : highest(candles.map((c) => c.high), 5, n - 1) + 0.3 * a;
+  const atrStop = entry - sign * opts.atrStopMult * a;
+  const pctStop = entry - sign * entry * ((opts.stopPct ?? 1.5) / 100);
   let stop: number;
-  if (side === 'buy') {
-    const swing = lowest(candles.map((c) => c.low), 5, n - 1);
-    stop = Math.min(swing - 0.3 * a, entry - opts.atrStopMult * a);
-  } else {
-    const swing = highest(candles.map((c) => c.high), 5, n - 1);
-    stop = Math.max(swing + 0.3 * a, entry + opts.atrStopMult * a);
+  switch (opts.stopType ?? 'blend') {
+    case 'atr':
+      stop = atrStop;
+      break;
+    case 'swing':
+      stop = swingStop;
+      break;
+    case 'percent':
+      stop = pctStop;
+      break;
+    default:
+      stop = side === 'buy' ? Math.min(swingStop, atrStop) : Math.max(swingStop, atrStop);
   }
   const riskDistance = Math.abs(entry - stop);
   const targets = opts.targets && opts.targets.length ? opts.targets : [side === 'buy' ? entry + opts.rr * riskDistance : entry - opts.rr * riskDistance];
@@ -211,8 +208,11 @@ export function buildPlan(side: Side, candles: Candle[], ind: IndicatorSnapshot,
 interface Eval {
   ind: IndicatorSnapshot;
   patterns: Pattern[];
+  divergences: Divergence[];
+  structure: MarketStructure;
   supports: number[];
   resistances: number[];
+  mtf: HigherTimeframe | null;
   /** Confluence score from -1 to 1. */
   score: number;
   votes: string[];
@@ -221,18 +221,24 @@ interface Eval {
 
 const hold = (reasons: string[]): Signal => ({ action: 'hold', confidence: 0, reasons });
 
-function strategySignals(candles: Candle[], ind: IndicatorSnapshot, patterns: Pattern[], supports: number[], resistances: number[]): { signals: Record<StrategyId, Signal>; score: number; votes: string[] } {
+function strategySignals(candles: Candle[], ind: IndicatorSnapshot, patterns: Pattern[], divergences: Divergence[], structure: MarketStructure, supports: number[], resistances: number[], mtf: HigherTimeframe | null, fund: { score: number; weight: number } | null): { signals: Record<StrategyId, Signal>; score: number; votes: string[] } {
   const n = candles.length;
   const c = candles[n - 1];
-  const { close, ema20, ema50, ema200, rsi14, macdHist, adx, adxPlus, adxMinus, bbLower, bbUpper, stochK, volumeSma20 } = ind;
+  const { close, ema20, ema50, ema200, rsi14, macdHist, adx, adxPlus, adxMinus, bbLower, bbUpper, stochK, stochRsi, volumeSma20, supertrendDir, psarDir } = ind;
   const bull = patterns.filter((p) => p.bias === 'bullish').reduce((m, p) => Math.max(m, p.confidence), 0);
   const bear = patterns.filter((p) => p.bias === 'bearish').reduce((m, p) => Math.max(m, p.confidence), 0);
+  const bullDiv = divergences.filter((d) => d.kind === 'bullish').reduce((m, d) => Math.max(m, d.strength), 0);
+  const bearDiv = divergences.filter((d) => d.kind === 'bearish').reduce((m, d) => Math.max(m, d.strength), 0);
   const trending = valid(adx) ? adx >= 20 : false;
+  const htfUp = mtf?.trend === 'up';
+  const htfDown = mtf?.trend === 'down';
   const out = {} as Record<StrategyId, Signal>;
 
   // --- Trend Rider ---
   const up = valid(ema20) && valid(ema50) && ema20 > ema50 && (!valid(ema200) || ema50 > ema200) && close > ema20;
   const down = valid(ema20) && valid(ema50) && ema20 < ema50 && (!valid(ema200) || ema50 < ema200) && close < ema20;
+  // Only enter at value: price must have pulled back to the fast average or stay close to it — never chase a stretched move.
+  const distance = valid(ind.atr14) && ind.atr14 > 0 ? (close - ema20) / ind.atr14 : 0;
   const touchedFast = (side: Side) => {
     for (let i = Math.max(0, n - 4); i < n; i++) {
       const e = ema(candles.slice(0, i + 1).map((x) => x.close), 20)[i];
@@ -242,47 +248,48 @@ function strategySignals(candles: Candle[], ind: IndicatorSnapshot, patterns: Pa
     }
     return false;
   };
-  // Only enter at value: price must have pulled back to the fast average or stay close to it — never chase a stretched move.
-  const distance = valid(ind.atr14) && ind.atr14 > 0 ? (close - ema20) / ind.atr14 : 0;
   const pullBuy = touchedFast('buy') || (valid(ema20) && distance >= -0.5 && distance <= 1);
   const pullSell = touchedFast('sell') || (valid(ema20) && distance <= 0.5 && distance >= -1);
+  const trendHelpers = (side: Side) => `${supertrendDir === (side === 'buy' ? 1 : -1) && psarDir === (side === 'buy' ? 1 : -1) ? 'Supertrend and Parabolic SAR agree' : 'Trend defined by the moving averages'}`;
   if (up && trending && valid(macdHist) && macdHist > 0 && valid(rsi14) && rsi14 > 40 && rsi14 < 75 && pullBuy) {
     const pull = touchedFast('buy');
-    const conf = clamp(0.55 + (pull ? 0.15 : 0) + (adx >= 25 ? 0.1 : 0) + (bull > 0 ? 0.1 : 0), 0, 1);
-    out.trend = { action: 'buy', confidence: conf, reasons: ['EMA20 above EMA50 (trend up)', `ADX ${adx.toFixed(1)} confirms a trending market`, 'MACD histogram positive', pull ? 'Price pulled back to the fast average and held' : 'Price riding above the fast average', ...(bull > 0 ? ['Bullish candle pattern present'] : [])] };
+    const conf = clamp(0.55 + (pull ? 0.15 : 0) + (adx >= 25 ? 0.1 : 0) + (bull > 0 ? 0.1 : 0) + (htfUp ? 0.1 : htfDown ? -0.25 : 0) + (structure.state === 'uptrend' ? 0.05 : 0), 0, 1);
+    out.trend = { action: 'buy', confidence: conf, reasons: ['EMA20 above EMA50 (trend up)', `ADX ${adx.toFixed(1)} confirms a trending market`, 'MACD histogram positive', pull ? 'Price pulled back to the fast average and held' : 'Price riding above the fast average', trendHelpers('buy'), ...(htfUp ? [`${mtf!.timeframe} trend also up`] : htfDown ? [`${mtf!.timeframe} trend is down (counter-trend)`] : []), ...(bull > 0 ? ['Bullish candle pattern present'] : [])] };
   } else if (down && trending && valid(macdHist) && macdHist < 0 && valid(rsi14) && rsi14 > 25 && rsi14 < 60 && pullSell) {
     const pull = touchedFast('sell');
-    const conf = clamp(0.55 + (pull ? 0.15 : 0) + (adx >= 25 ? 0.1 : 0) + (bear > 0 ? 0.1 : 0), 0, 1);
-    out.trend = { action: 'sell', confidence: conf, reasons: ['EMA20 below EMA50 (trend down)', `ADX ${adx.toFixed(1)} confirms a trending market`, 'MACD histogram negative', pull ? 'Price pulled back to the fast average and held' : 'Price riding below the fast average', ...(bear > 0 ? ['Bearish candle pattern present'] : [])] };
+    const conf = clamp(0.55 + (pull ? 0.15 : 0) + (adx >= 25 ? 0.1 : 0) + (bear > 0 ? 0.1 : 0) + (htfDown ? 0.1 : htfUp ? -0.25 : 0) + (structure.state === 'downtrend' ? 0.05 : 0), 0, 1);
+    out.trend = { action: 'sell', confidence: conf, reasons: ['EMA20 below EMA50 (trend down)', `ADX ${adx.toFixed(1)} confirms a trending market`, 'MACD histogram negative', pull ? 'Price pulled back to the fast average and held' : 'Price riding below the fast average', trendHelpers('sell'), ...(htfDown ? [`${mtf!.timeframe} trend also down`] : htfUp ? [`${mtf!.timeframe} trend is up (counter-trend)`] : []), ...(bear > 0 ? ['Bearish candle pattern present'] : [])] };
   } else {
     out.trend = hold([!up && !down ? 'No EMA alignment' : pullBuy || pullSell ? 'Waiting for trend strength (ADX), MACD and RSI to agree' : 'Price is stretched away from the fast average — waiting for a pullback']);
   }
 
   // --- Range Reversal ---
   const ranging = !valid(adx) || adx < 25;
-  const oversold = (valid(rsi14) && rsi14 < 35) || (valid(stochK) && stochK < 20);
-  const overbought = (valid(rsi14) && rsi14 > 65) || (valid(stochK) && stochK > 80);
+  const oversold = (valid(rsi14) && rsi14 < 35) || (valid(stochK) && stochK < 20) || (valid(stochRsi) && stochRsi < 0.1);
+  const overbought = (valid(rsi14) && rsi14 > 65) || (valid(stochK) && stochK > 80) || (valid(stochRsi) && stochRsi > 0.9);
   const belowBand = valid(bbLower) && (c.low <= bbLower || close <= bbLower);
   const aboveBand = valid(bbUpper) && (c.high >= bbUpper || close >= bbUpper);
   if (ranging && belowBand && oversold && (c.close > c.open || bull > 0)) {
-    out['mean-reversion'] = { action: 'buy', confidence: clamp(0.55 + bull * 0.3 + (rsi14 < 30 ? 0.1 : 0), 0, 1), reasons: ['Price at or below the lower Bollinger band', `RSI ${rsi14.toFixed(1)} / Stochastic ${stochK.toFixed(1)} in oversold territory`, 'Reversal candle printed', 'Low ADX: range conditions favour mean reversion'] };
+    out['mean-reversion'] = { action: 'buy', confidence: clamp(0.55 + bull * 0.3 + (rsi14 < 30 ? 0.1 : 0) + bullDiv * 0.3, 0, 1), reasons: ['Price at or below the lower Bollinger band', `RSI ${rsi14.toFixed(1)} / Stochastic ${stochK.toFixed(1)} in oversold territory`, 'Reversal candle printed', 'Low ADX: range conditions favour mean reversion', ...(bullDiv > 0 ? ['Bullish divergence supports the bounce'] : [])] };
   } else if (ranging && aboveBand && overbought && (c.close < c.open || bear > 0)) {
-    out['mean-reversion'] = { action: 'sell', confidence: clamp(0.55 + bear * 0.3 + (rsi14 > 70 ? 0.1 : 0), 0, 1), reasons: ['Price at or above the upper Bollinger band', `RSI ${rsi14.toFixed(1)} / Stochastic ${stochK.toFixed(1)} in overbought territory`, 'Reversal candle printed', 'Low ADX: range conditions favour mean reversion'] };
+    out['mean-reversion'] = { action: 'sell', confidence: clamp(0.55 + bear * 0.3 + (rsi14 > 70 ? 0.1 : 0) + bearDiv * 0.3, 0, 1), reasons: ['Price at or above the upper Bollinger band', `RSI ${rsi14.toFixed(1)} / Stochastic ${stochK.toFixed(1)} in overbought territory`, 'Reversal candle printed', 'Low ADX: range conditions favour mean reversion', ...(bearDiv > 0 ? ['Bearish divergence supports the rejection'] : [])] };
   } else {
     out['mean-reversion'] = hold([ranging ? 'No band extreme with oscillator confirmation' : `ADX ${valid(adx) ? adx.toFixed(1) : '?'}: market is trending, not ranging`]);
   }
 
   // --- Breakout Hunter ---
-  const priorHigh = highest(candles.map((x) => x.high), 20, n - 2);
-  const priorLow = lowest(candles.map((x) => x.low), 20, n - 2);
+  const window = candles.slice(Math.max(0, n - 21), n - 1);
+  const priorHigh = window.length ? Math.max(...window.map((x) => x.high)) : highest(candles.map((x) => x.high), 20, n - 2);
+  const priorLow = window.length ? Math.min(...window.map((x) => x.low)) : lowest(candles.map((x) => x.low), 20, n - 2);
   const volOk = !valid(volumeSma20) || volumeSma20 <= 0 || c.volume >= volumeSma20 * 1.2;
   const a = valid(ind.atr14) ? ind.atr14 : 0;
+  const squeezeBonus = ind.squeeze ? 0.1 : 0;
   if (close > priorHigh && volOk && trending && valid(rsi14) && rsi14 < 80 && (!a || close - priorHigh <= a)) {
-    out.breakout = { action: 'buy', confidence: clamp(0.6 + (adxPlus > adxMinus ? 0.1 : 0) + (bull > 0 ? 0.1 : 0), 0, 1), reasons: [`Close above the 20-bar high at ${priorHigh.toPrecision(6)}`, 'Volume expanded on the break', `ADX ${adx.toFixed(1)} rising trend strength`, 'Price is close to the breakout level (not over-extended)'] };
+    out.breakout = { action: 'buy', confidence: clamp(0.6 + (adxPlus > adxMinus ? 0.1 : 0) + (bull > 0 ? 0.1 : 0) + squeezeBonus + (htfUp ? 0.1 : htfDown ? -0.2 : 0), 0, 1), reasons: [`Close above the 20-bar high at ${priorHigh.toPrecision(6)}`, 'Volume expanded on the break', `ADX ${adx.toFixed(1)} trend strength`, 'Price is close to the breakout level (not over-extended)', ...(ind.squeeze ? ['Volatility squeeze releasing'] : []), ...(htfUp ? [`${mtf!.timeframe} trend agrees`] : [])] };
   } else if (close < priorLow && volOk && trending && valid(rsi14) && rsi14 > 20 && (!a || priorLow - close <= a)) {
-    out.breakout = { action: 'sell', confidence: clamp(0.6 + (adxMinus > adxPlus ? 0.1 : 0) + (bear > 0 ? 0.1 : 0), 0, 1), reasons: [`Close below the 20-bar low at ${priorLow.toPrecision(6)}`, 'Volume expanded on the break', `ADX ${adx.toFixed(1)} confirms trend strength`, 'Price is close to the breakout level (not over-extended)'] };
+    out.breakout = { action: 'sell', confidence: clamp(0.6 + (adxMinus > adxPlus ? 0.1 : 0) + (bear > 0 ? 0.1 : 0) + squeezeBonus + (htfDown ? 0.1 : htfUp ? -0.2 : 0), 0, 1), reasons: [`Close below the 20-bar low at ${priorLow.toPrecision(6)}`, 'Volume expanded on the break', `ADX ${adx.toFixed(1)} confirms trend strength`, 'Price is close to the breakout level (not over-extended)', ...(ind.squeeze ? ['Volatility squeeze releasing'] : []), ...(htfDown ? [`${mtf!.timeframe} trend agrees`] : [])] };
   } else {
-    out.breakout = hold(['No confirmed range break with volume']);
+    out.breakout = hold([ind.squeeze ? 'No range break yet; volatility is squeezed (a break may be near)' : 'No confirmed range break with volume']);
   }
 
   // --- Confluence score ---
@@ -309,11 +316,6 @@ function strategySignals(candles: Candle[], ind: IndicatorSnapshot, patterns: Pa
     else if (close > bbUpper) add(-0.1, 'Close above upper Bollinger band');
   }
   if (valid(volumeSma20) && volumeSma20 > 0 && c.volume > volumeSma20 * 1.3) add(c.close > c.open ? 0.05 : -0.05, 'Volume spike on the last bar');
-  if (valid(ema20) && valid(ind.atr14) && ind.atr14 > 0) {
-    const stretch = (close - ema20) / ind.atr14;
-    if (stretch <= -1.5) add(0.1, 'Price stretched more than 1.5 ATR below the fast average');
-    else if (stretch >= 1.5) add(-0.1, 'Price stretched more than 1.5 ATR above the fast average');
-  }
   if (bull > 0) add(Math.min(0.15, bull * 0.2), 'Bullish candle pattern');
   if (bear > 0) add(-Math.min(0.15, bear * 0.2), 'Bearish candle pattern');
   if (valid(ind.atr14)) {
@@ -322,36 +324,47 @@ function strategySignals(candles: Candle[], ind: IndicatorSnapshot, patterns: Pa
     if (nearSupport && (!valid(ema50) || close > ema50)) add(0.1, 'Testing a support level from above');
     if (nearResistance && (!valid(ema50) || close < ema50)) add(-0.1, 'Testing a resistance level from below');
   }
+  if (supertrendDir === 1) add(0.1, 'Supertrend bullish');
+  else if (supertrendDir === -1) add(-0.1, 'Supertrend bearish');
+  if (psarDir === 1) add(0.05, 'Parabolic SAR below price');
+  else if (psarDir === -1) add(-0.05, 'Parabolic SAR above price');
+  if (ind.ichimokuCloud === 'bullish' && close > Math.max(ind.ichimokuTenkan, ind.ichimokuKijun)) add(0.1, 'Price above a bullish Ichimoku cloud');
+  else if (ind.ichimokuCloud === 'bearish' && close < Math.min(ind.ichimokuTenkan, ind.ichimokuKijun)) add(-0.1, 'Price below a bearish Ichimoku cloud');
+  if (valid(ind.mfi)) add(ind.mfi > 50 ? 0.05 : -0.05, `Money Flow Index ${ind.mfi.toFixed(0)}`);
+  if (ind.obvTrend === 'up') add(0.05, 'On-Balance Volume rising');
+  else if (ind.obvTrend === 'down') add(-0.05, 'On-Balance Volume falling');
+  if (bullDiv > 0) add(Math.min(0.2, 0.1 + bullDiv * 0.1), 'Bullish divergence');
+  if (bearDiv > 0) add(-Math.min(0.2, 0.1 + bearDiv * 0.1), 'Bearish divergence');
+  if (structure.state === 'uptrend') add(0.1, 'Market structure: higher highs and higher lows');
+  else if (structure.state === 'downtrend') add(-0.1, 'Market structure: lower highs and lower lows');
+  if (mtf && mtf.trend !== 'flat') add(mtf.trend === 'up' ? 0.15 : -0.15, `${mtf.timeframe} trend ${mtf.trend}`);
+  if (fund && fund.weight > 0 && Number.isFinite(fund.score)) add(fund.score * fund.weight, `Fundamental sentiment ${fund.score >= 0 ? '+' : ''}${fund.score.toFixed(2)} (weight ${fund.weight})`);
   score = clamp(score, -1, 1);
   const trendAgrees = score > 0 ? out.trend.action !== 'sell' : out.trend.action !== 'buy';
   // Entry-location discipline: never chase a close that is more than one ATR away from the fast average.
   const stretch = valid(ema20) && valid(ind.atr14) && ind.atr14 > 0 ? (close - ema20) / ind.atr14 : 0;
   const notStretched = score > 0 ? stretch <= 1 : stretch >= -1;
   if (Math.abs(score) >= 0.45 && trendAgrees && notStretched) {
-    out.confluence = { action: score > 0 ? 'buy' : 'sell', confidence: clamp(Math.abs(score) + 0.2, 0, 1), reasons: votes.slice(0, 8) };
+    out.confluence = { action: score > 0 ? 'buy' : 'sell', confidence: clamp(Math.abs(score) + 0.2, 0, 1), reasons: votes.slice(0, 10) };
   } else if (Math.abs(score) >= 0.6 && notStretched) {
-    out.confluence = { action: score > 0 ? 'buy' : 'sell', confidence: clamp(Math.abs(score) + 0.1, 0, 1), reasons: ['Strong factor alignment despite a counter-trend strategy read', ...votes.slice(0, 7)] };
+    out.confluence = { action: score > 0 ? 'buy' : 'sell', confidence: clamp(Math.abs(score) + 0.1, 0, 1), reasons: ['Strong factor alignment despite a counter-trend strategy read', ...votes.slice(0, 9)] };
   } else {
-    out.confluence = hold([Math.abs(score) < 0.45 ? `Score ${score.toFixed(2)} is below the ±0.45 entry threshold` : notStretched ? 'Factor alignment is not confirmed by the trend read' : 'Price is stretched away from the fast average — waiting for a pullback', ...votes.slice(0, 5)]);
+    out.confluence = hold([Math.abs(score) < 0.45 ? `Score ${score.toFixed(2)} is below the ±0.45 entry threshold` : notStretched ? 'Factor alignment is not confirmed by the trend read' : 'Price is stretched away from the fast average — waiting for a pullback', ...votes.slice(0, 6)]);
   }
   return { signals: out, score, votes };
 }
 
-function attachPlans(candles: Candle[], ind: IndicatorSnapshot, signals: Record<StrategyId, Signal>, atrStopMult: number, rr: number): void {
+function attachPlans(candles: Candle[], ind: IndicatorSnapshot, signals: Record<StrategyId, Signal>, opts: PlanOptions): void {
   for (const id of Object.keys(signals) as StrategyId[]) {
     const s = signals[id];
     if (s.action === 'hold') continue;
     let targets: number[] | undefined;
     if (id === 'mean-reversion') {
-      // Target the middle of the bands first and the opposite band second; fall back to R multiples
-      // when the bands would not pay a positive reward (e.g. a close already back above the mid-line).
       const mid = ind.bbMid;
       const far = s.action === 'buy' ? ind.bbUpper : ind.bbLower;
-      if (valid(mid) && (s.action === 'buy' ? mid > ind.close : mid < ind.close)) {
-        targets = [mid, ...(valid(far) ? [far] : [])];
-      }
+      if (valid(mid) && (s.action === 'buy' ? mid > ind.close : mid < ind.close)) targets = [mid, ...(valid(far) ? [far] : [])];
     }
-    const plan = buildPlan(s.action, candles, ind, { atrStopMult: id === 'mean-reversion' ? Math.max(atrStopMult, 1.5) : atrStopMult, rr, targets });
+    const plan = buildPlan(s.action, candles, ind, { ...opts, atrStopMult: id === 'mean-reversion' ? Math.max(opts.atrStopMult, 1.5) : opts.atrStopMult, targets });
     if (!Number.isFinite(plan.stop) || plan.riskDistance <= 0) {
       signals[id] = { action: 'hold', confidence: 0, reasons: ['Invalid stop distance'] };
       continue;
@@ -361,19 +374,31 @@ function attachPlans(candles: Candle[], ind: IndicatorSnapshot, signals: Record<
   }
 }
 
-export function evaluate(candles: Candle[], opts: { atrStopMult: number; rr: number }): Eval | null {
+export interface EvalOptions extends PlanOptions {
+  htf?: { timeframe: Timeframe; candles: Candle[] };
+  /** Optional sentiment score (-1..1) blended into the confluence vote. */
+  fundamentalScore?: number;
+  fundamentalWeight?: number;
+}
+
+export function evaluate(candles: Candle[], opts: EvalOptions): Eval | null {
   const ind = computeSnapshot(candles);
   if (!ind) return null;
-  const patterns = detectPatterns(candles);
-  const { supports, resistances } = swingLevels(candles, ind.atr14);
-  const { signals, score, votes } = strategySignals(candles, ind, patterns, supports, resistances);
-  attachPlans(candles, ind, signals, opts.atrStopMult, opts.rr);
-  return { ind, patterns, supports, resistances, score, votes, signals };
+  const swings = swingPoints(candles);
+  const patterns = detectPatterns(candles, swings);
+  const divergences = detectDivergences(candles, swings);
+  const structure = marketStructure(candles, swings);
+  const { supports, resistances } = swingLevels(candles, ind.atr14, swings);
+  const mtf = opts.htf ? higherTimeframe(opts.htf.timeframe, opts.htf.candles) : null;
+  const fund = typeof opts.fundamentalScore === 'number' ? { score: opts.fundamentalScore, weight: opts.fundamentalWeight ?? 0.15 } : null;
+  const { signals, score, votes } = strategySignals(candles, ind, patterns, divergences, structure, supports, resistances, mtf, fund);
+  attachPlans(candles, ind, signals, opts);
+  return { ind, patterns, divergences, structure, supports, resistances, mtf, score, votes, signals };
 }
 
 const fmt = (v: number, digits = 5) => (valid(v) ? v.toPrecision(digits) : 'n/a');
 
-export function analyze(symbol: string, timeframe: Timeframe, candles: Candle[], opts: { atrStopMult: number; rr: number }): Analysis | null {
+export function analyze(symbol: string, timeframe: Timeframe, candles: Candle[], opts: EvalOptions): Analysis | null {
   const ev = evaluate(candles, opts);
   if (!ev) return null;
   const { ind } = ev;
@@ -384,14 +409,18 @@ export function analyze(symbol: string, timeframe: Timeframe, candles: Candle[],
   const last = candles[candles.length - 1];
   const summary: string[] = [
     `Trend: ${trendFast === 'flat' ? 'undefined' : trendFast} on the fast averages, ${overall === 'flat' ? 'no long-term read' : overall} on the slow ones; ${regime} market (ADX ${fmt(ind.adx, 3)}).`,
-    `Momentum: RSI ${fmt(ind.rsi14, 3)}, MACD histogram ${ind.macdHist >= 0 ? 'positive' : 'negative'} (${ind.macdHist.toExponential(2)}), ROC(10) ${fmt(ind.roc10, 3)}%.`,
-    `Volatility: ATR ${fmt(ind.atr14)} per bar (${fmt((ind.atr14 / ind.close) * 100, 3)}% of price); Bollinger width ${fmt(ind.bbWidth * 100, 3)}%.`,
-    `Stochastic %K/${fmt(ind.stochK, 3)} %D/${fmt(ind.stochD, 3)}; VWAP ${fmt(ind.vwap)} (${ind.close >= ind.vwap ? 'price above' : 'price below'}).`,
-    `Volume: ${valid(ind.volumeSma20) && ind.volumeSma20 > 0 ? `${((last.volume / ind.volumeSma20) * 100).toFixed(0)}% of the 20-bar average` : 'no volume data'}.`,
+    `Trend tools: Supertrend ${ind.supertrendDir === 1 ? 'bullish' : 'bearish'} (${fmt(ind.supertrend)}), Parabolic SAR ${ind.psarDir === 1 ? 'below price' : 'above price'}, Ichimoku Tenkan ${fmt(ind.ichimokuTenkan)} / Kijun ${fmt(ind.ichimokuKijun)} with a ${ind.ichimokuCloud} cloud${ind.ichimokuChikouAbove ? ' and the Chikou span above price' : ''}.`,
+    ev.mtf ? `Higher timeframe: ${ev.mtf.timeframe} trend ${ev.mtf.trend} (EMA20 ${fmt(ev.mtf.ema20)} vs EMA50 ${fmt(ev.mtf.ema50)}, RSI ${fmt(ev.mtf.rsi, 3)}).` : 'Higher timeframe: no data loaded.',
+    `Momentum: RSI ${fmt(ind.rsi14, 3)}, MACD histogram ${ind.macdHist >= 0 ? 'positive' : 'negative'} (${ind.macdHist.toExponential(2)}), ROC(10) ${fmt(ind.roc10, 3)}%, Stochastic RSI ${fmt(ind.stochRsi, 3)}, Williams %R ${fmt(ind.williamsR, 3)}, CCI ${fmt(ind.cci, 3)}.`,
+    `Volatility: ATR ${fmt(ind.atr14)} per bar (${fmt(ind.atrPct, 3)}% of price, ${valid(ind.atrPercentile) ? `${(ind.atrPercentile * 100).toFixed(0)}th percentile of its recent range` : 'percentile n/a'}); Bollinger width ${fmt(ind.bbWidth * 100, 3)}%${ind.squeeze ? ' — volatility squeeze' : ''}; Donchian ${fmt(ind.donchianLower)} – ${fmt(ind.donchianUpper)}.`,
+    `Stochastic %K ${fmt(ind.stochK, 3)} / %D ${fmt(ind.stochD, 3)}; VWAP ${fmt(ind.vwap)} (${ind.close >= ind.vwap ? 'price above' : 'price below'}).`,
+    `Volume: ${valid(ind.volumeSma20) && ind.volumeSma20 > 0 ? `${((last.volume / ind.volumeSma20) * 100).toFixed(0)}% of the 20-bar average` : 'no volume data'}; Money Flow Index ${fmt(ind.mfi, 3)}; On-Balance Volume ${ind.obvTrend}.`,
+    `Structure: ${ev.structure.state} — ${ev.structure.note}.`,
+    ev.divergences.length ? `Divergences: ${ev.divergences.map((d) => d.detail).join('; ')}.` : 'Divergences: none detected on the recent swings.',
     ev.supports.length ? `Support: ${ev.supports.map((s) => fmt(s)).join(', ')}.` : 'Support: no confirmed swing lows below price in the loaded window.',
     ev.resistances.length ? `Resistance: ${ev.resistances.map((r) => fmt(r)).join(', ')}.` : 'Resistance: no confirmed swing highs above price in the loaded window.',
     Object.keys(pivots).length ? `Daily pivots: P ${fmt(pivots.P)}, R1 ${fmt(pivots.R1)}, S1 ${fmt(pivots.S1)}.` : 'Daily pivots: not enough data for a prior session.',
-    ev.patterns.length ? `Candlesticks: ${ev.patterns.map((p) => `${p.name} (${p.bias})`).join(', ')}.` : 'Candlesticks: no named pattern on the last bars.',
+    ev.patterns.length ? `Candlesticks: ${ev.patterns.map((p) => `${p.name} (${p.bias}, ${(p.confidence * 100).toFixed(0)}%)`).join(', ')}.` : 'Candlesticks: no named pattern on the last bars.',
     `Confluence score ${ev.score >= 0 ? '+' : ''}${ev.score.toFixed(2)} (${Math.abs(ev.score) >= 0.45 ? 'entry threshold met' : 'below the entry threshold'}).`,
   ];
   return {
@@ -404,6 +433,9 @@ export function analyze(symbol: string, timeframe: Timeframe, candles: Candle[],
     resistances: ev.resistances,
     pivots,
     patterns: ev.patterns,
+    divergences: ev.divergences,
+    structure: ev.structure,
+    mtf: ev.mtf ?? undefined,
     score: ev.score,
     signals: ev.signals,
     summary,

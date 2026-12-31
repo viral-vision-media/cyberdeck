@@ -24,7 +24,7 @@
 //| unlock them explicitly. Start on a demo account.                 |
 //+------------------------------------------------------------------+
 #property copyright "Cyberdeck contributors"
-#property version   "1.00"
+#property version   "1.20"
 #property description "Connects MetaTrader 5 to the Cyberdeck Trade Deck module."
 
 input string InpHost        = "127.0.0.1";  // Cyberdeck server host
@@ -263,9 +263,10 @@ void HandleCommand(string line)
    if(method == "positions")      { CmdPositions(id); return; }
    if(method == "orders")         { CmdOrders(id); return; }
    if(method == "order")          { CmdOrder(id, params); return; }
-   if(method == "close")          { CmdClose(id, (ulong)StringToInteger(Param(params, "ticket"))); return; }
+   if(method == "close")          { CmdClose(id, (ulong)StringToInteger(Param(params, "ticket")), StringToDouble(Param(params, "lots"))); return; }
    if(method == "modify")         { CmdModify(id, (ulong)StringToInteger(Param(params, "ticket")), StringToDouble(Param(params, "sl")), StringToDouble(Param(params, "tp"))); return; }
    if(method == "closeall")       { CmdCloseAll(id, (long)StringToInteger(Param(params, "magic"))); return; }
+   if(method == "calendar")       { CmdCalendar(id, Param(params, "currencies"), (int)StringToInteger(Param(params, "ahead")), (int)StringToInteger(Param(params, "back"))); return; }
    RespondError(id, "unknown method " + method);
 }
 
@@ -335,7 +336,11 @@ void CmdSymbol(string id, string symbol)
    s += "\"volumeMax\":" + JNum(SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX)) + ",";
    s += "\"volumeStep\":" + JNum(SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP)) + ",";
    s += "\"stopsLevelPoints\":" + IntegerToString(SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL)) + ",";
-   s += "\"spreadPoints\":" + IntegerToString(SymbolInfoInteger(symbol, SYMBOL_SPREAD));
+   s += "\"spreadPoints\":" + IntegerToString(SymbolInfoInteger(symbol, SYMBOL_SPREAD)) + ",";
+   s += "\"swapLong\":" + JNum(SymbolInfoDouble(symbol, SYMBOL_SWAP_LONG)) + ",";
+   s += "\"swapShort\":" + JNum(SymbolInfoDouble(symbol, SYMBOL_SWAP_SHORT)) + ",";
+   s += "\"marginInitial\":" + JNum(SymbolInfoDouble(symbol, SYMBOL_TRADE_INITIAL_MARGIN)) + ",";
+   s += "\"tradeMode\":" + IntegerToString(SymbolInfoInteger(symbol, SYMBOL_TRADE_MODE));
    s += "}";
    Respond(id, s);
 }
@@ -565,7 +570,10 @@ void CmdOrder(string id, string params)
    req.price = NormalizeDouble(price, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS));
    req.sl = NormalizeDouble(sl, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS));
    req.tp = (tp > 0.0 ? NormalizeDouble(tp, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS)) : 0.0);
-   req.deviation = 30;
+   long deviation = StringToInteger(Param(params, "deviation"));
+   if(deviation <= 0 || deviation > 1000)
+      deviation = 30;
+   req.deviation = (ulong)deviation;
    req.magic = (ulong)magic;
    req.comment = StringSubstr(comment, 0, 24);
    req.type_filling = FillingFor(symbol);
@@ -575,11 +583,32 @@ void CmdOrder(string id, string params)
    Respond(id, ResultJson(sent, res));
 }
 
-void CmdClose(string id, ulong ticket)
+//+------------------------------------------------------------------+
+//| Close a position by ticket. lots > 0 and below the position      |
+//| volume closes only that part (the engine's partial-profit rule).  |
+//+------------------------------------------------------------------+
+void CmdClose(string id, ulong ticket, double lots)
 {
    if(!PositionSelectByTicket(ticket)) { RespondError(id, "position not found"); return; }
    string symbol = PositionGetString(POSITION_SYMBOL);
    bool isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+   double volume = PositionGetDouble(POSITION_VOLUME);
+   double minVol = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   double closeVolume = volume;
+   if(lots > 0.0 && lots < volume)
+   {
+      closeVolume = NormalizeVolume(symbol, lots);
+      if(closeVolume < minVol)
+      {
+         RespondError(id, "refused: the partial volume is below the symbol minimum");
+         return;
+      }
+      if(NormalizeVolume(symbol, volume - closeVolume) < minVol)
+      {
+         RespondError(id, "refused: the remaining position would be below the symbol minimum");
+         return;
+      }
+   }
    MqlTick tick;
    if(!SymbolInfoTick(symbol, tick)) { RespondError(id, "no tick for " + symbol); return; }
 
@@ -590,7 +619,7 @@ void CmdClose(string id, ulong ticket)
    req.action = TRADE_ACTION_DEAL;
    req.position = ticket;
    req.symbol = symbol;
-   req.volume = PositionGetDouble(POSITION_VOLUME);
+   req.volume = closeVolume;
    req.type = (isBuy ? ORDER_TYPE_SELL : ORDER_TYPE_BUY);
    req.price = (isBuy ? tick.bid : tick.ask);
    req.deviation = 30;
@@ -600,6 +629,95 @@ void CmdClose(string id, ulong ticket)
 
    bool sent = OrderSend(req, res);
    Respond(id, ResultJson(sent, res));
+}
+
+//+------------------------------------------------------------------+
+//| MetaTrader's built-in economic calendar. Event times are given in |
+//| trade-server time, so they are converted to UTC epoch seconds.    |
+//| Values are stored multiplied by 1,000,000; an unset value is      |
+//| LONG_MIN and is left out of the JSON.                            |
+//+------------------------------------------------------------------+
+string ImportanceName(ENUM_CALENDAR_EVENT_IMPORTANCE imp)
+{
+   if(imp == CALENDAR_IMPORTANCE_HIGH)     return("high");
+   if(imp == CALENDAR_IMPORTANCE_MODERATE) return("medium");
+   return("low");
+}
+
+void CmdCalendar(string id, string currencies, int aheadHours, int backHours)
+{
+   if(backHours < 0)     backHours = 24;
+   if(backHours > 168)   backHours = 168;
+   if(aheadHours <= 0)   aheadHours = 72;
+   if(aheadHours > 336)  aheadHours = 336;
+
+   string list[];
+   ushort sepComma = StringGetCharacter(",", 0);
+   int nCur = StringSplit(currencies, sepComma, list);
+   if(nCur <= 0)
+   {
+      Respond(id, "{\"events\":[]}");
+      return;
+   }
+
+   datetime nowSrv = TimeTradeServer();
+   datetime from   = nowSrv - backHours * 3600;
+   datetime to     = nowSrv + aheadHours * 3600;
+   int offset = (int)(nowSrv - TimeGMT());          // trade-server time minus UTC, in seconds
+   if(offset > 14 * 3600 || offset < -12 * 3600)   // implausible clock: assume the server runs on UTC
+      offset = 0;
+
+   string s = "{\"events\":[";
+   bool first = true;
+   int failed = 0;
+   int lastError = 0;
+   for(int c = 0; c < nCur; c++)
+   {
+      string cur = StringTrim(list[c]);
+      if(StringLen(cur) != 3)
+         continue;
+      MqlCalendarValue values[];
+      ResetLastError();
+      int count = CalendarValueHistory(values, from, to, NULL, cur);
+      if(count < 0)
+      {
+         failed++;
+         lastError = GetLastError();
+         continue;
+      }
+      for(int i = 0; i < count; i++)
+      {
+         MqlCalendarEvent event;
+         if(!CalendarEventById(values[i].event_id, event))
+            continue;
+         if(event.importance == CALENDAR_IMPORTANCE_NONE || StringLen(event.name) <= 0)
+            continue;
+         MqlCalendarCountry country;
+         if(!CalendarCountryById(event.country_id, country))
+            continue;
+         if(!first)
+            s += ",";
+         first = false;
+         s += "{\"time\":" + IntegerToString((long)(values[i].time - offset));
+         s += ",\"currency\":" + JStr(country.currency);
+         s += ",\"country\":" + JStr(country.name);
+         s += ",\"name\":" + JStr(event.name);
+         s += ",\"importance\":" + JStr(ImportanceName(event.importance));
+         if(values[i].actual_value != LONG_MIN)
+            s += ",\"actual\":" + JNum((double)values[i].actual_value / 1000000.0);
+         if(values[i].forecast_value != LONG_MIN)
+            s += ",\"forecast\":" + JNum((double)values[i].forecast_value / 1000000.0);
+         if(values[i].prev_value != LONG_MIN)
+            s += ",\"previous\":" + JNum((double)values[i].prev_value / 1000000.0);
+         s += ",\"id\":" + IntegerToString((long)values[i].id);
+         s += "}";
+      }
+   }
+   s += "]";
+   if(first && failed > 0)
+      s += ",\"error\":" + JStr("calendar unavailable: " + IntegerToString(failed) + " currency queries failed, MetaTrader error " + IntegerToString(lastError) + " (the broker may not provide the calendar)");
+   s += "}";
+   Respond(id, s);
 }
 
 void CmdModify(string id, ulong ticket, double sl, double tp)

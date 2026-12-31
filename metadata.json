@@ -1,7 +1,7 @@
 {
   "name": "Cyberdeck",
   "description": "Portable terminal workspace for Linux and Android: multi-account container browser (GhostShell), encrypted AES-256 vault, 2FA authenticator, clipboard memory bank, DNS and header auditing, media pipeline builder, and AI co-pilot.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "license": "MIT",
   "homepage": "https://viral-vision-media.github.io/cyberdeck/",
   "repository": "https://github.com/viral-vision-media/cyberdeck"

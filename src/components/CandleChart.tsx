@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import { bollinger, ema } from '../../server/trading/indicators';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { bollinger, ema, ichimoku, macd, psar, rsi, supertrend, vwap } from '../../server/trading/indicators';
 import type { Candle, Side } from '../../server/trading/types';
 
 const UP = '#22C55E';
 const DOWN = '#EF4444';
 const EMA20 = '#22D3EE';
 const EMA50 = '#FBBF24';
+const EMA200 = '#A78BFA';
+const TENKAN = '#38BDF8';
+const KIJUN = '#F472B6';
 const BAND = '#475569';
 const SUPPORT = '#34D399';
 const RESISTANCE = '#FB7185';
@@ -18,6 +21,17 @@ export interface ChartSignal {
   targets?: number[];
 }
 
+export interface ChartOverlays {
+  ema200?: boolean;
+  ichimoku?: boolean;
+  supertrend?: boolean;
+  psar?: boolean;
+  vwap?: boolean;
+  bb?: boolean;
+}
+
+export const DEFAULT_OVERLAYS: ChartOverlays = { bb: true, supertrend: true };
+
 interface Props {
   candles: Candle[];
   signal?: ChartSignal;
@@ -25,16 +39,36 @@ interface Props {
   resistances?: number[];
   height?: number;
   visibleBars?: number;
+  overlays?: ChartOverlays;
+  subPane?: 'rsi' | 'macd' | 'none';
 }
 
 const priceDigits = (v: number) => (Math.abs(v) < 1 ? 6 : Math.abs(v) < 100 ? 4 : 2);
 
-/** Canvas candlestick chart with EMA/Bollinger overlays, levels and a hover crosshair. */
-export function CandleChart({ candles, signal, supports = [], resistances = [], height = 360, visibleBars = 140 }: Props) {
+/** Canvas candlestick chart with selectable overlays, levels, an optional RSI/MACD pane and a hover crosshair. */
+export function CandleChart({ candles, signal, supports = [], resistances = [], height = 360, visibleBars = 140, overlays = DEFAULT_OVERLAYS, subPane = 'rsi' }: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<{ index: number; x: number; y: number } | null>(null);
   const [width, setWidth] = useState(800);
+  const paneH = subPane === 'none' ? 0 : 72;
+
+  const series = useMemo(() => {
+    const closes = candles.map((c) => c.close);
+    const need = overlays.ema200 || overlays.ichimoku || overlays.supertrend || overlays.psar || overlays.vwap || subPane !== 'none';
+    return {
+      e20: ema(closes, 20),
+      e50: ema(closes, 50),
+      bb: bollinger(closes, 20, 2),
+      e200: need && overlays.ema200 ? ema(closes, 200) : null,
+      ichi: need && overlays.ichimoku ? ichimoku(candles) : null,
+      st: need && overlays.supertrend ? supertrend(candles) : null,
+      sar: need && overlays.psar ? psar(candles) : null,
+      vwapValue: need && overlays.vwap ? vwap(candles) : NaN,
+      rsi: subPane === 'rsi' ? rsi(closes, 14) : null,
+      macd: subPane === 'macd' ? macd(closes) : null,
+    };
+  }, [candles, overlays.ema200, overlays.ichimoku, overlays.supertrend, overlays.psar, overlays.vwap, subPane]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -47,18 +81,20 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
     return () => ro.disconnect();
   }, []);
 
+  const totalH = height + (paneH ? paneH + 6 : 0);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
+    canvas.height = Math.round(totalH * dpr);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
+    ctx.clearRect(0, 0, width, totalH);
     ctx.fillStyle = '#06080B';
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, width, totalH);
 
     const visible = candles.slice(-visibleBars);
     const n = visible.length;
@@ -70,10 +106,7 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
     const plotH = height - padT - padB;
     if (n < 2 || plotW < 50) return;
 
-    const closes = candles.map((c) => c.close);
-    const e20 = ema(closes, 20);
-    const e50 = ema(closes, 50);
-    const bb = bollinger(closes, 20, 2);
+    const { e20, e50, bb, e200, ichi, st, sar, vwapValue, rsi: rsiSeries, macd: macdSeries } = series;
     const offset = candles.length - n;
     let min = Infinity;
     let max = -Infinity;
@@ -89,6 +122,7 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
     const y = (p: number) => padT + plotH - ((p - min) / (max - min)) * plotH;
     const cw = Math.max(2, Math.floor(plotW / n) - 2);
     const digits = priceDigits(visible[n - 1].close);
+    const clip = (v: number) => Math.max(min, Math.min(max, v));
 
     // grid + price scale
     ctx.font = '11px ui-monospace, Menlo, monospace';
@@ -106,7 +140,6 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
       ctx.fillText((max - ((max - min) * g) / 5).toFixed(digits), padL + plotW + 8, gy);
     }
 
-    // levels
     const dashed = (yy: number, color: string) => {
       ctx.strokeStyle = color;
       ctx.setLineDash([4, 4]);
@@ -119,36 +152,63 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
     for (const s of supports) if (s >= min && s <= max) dashed(y(s), SUPPORT);
     for (const r of resistances) if (r >= min && r <= max) dashed(y(r), RESISTANCE);
 
-    // Bollinger band fill
-    ctx.beginPath();
-    let started = false;
-    for (let i = 0; i < n; i++) {
-      const v = bb.upper[i + offset];
-      if (!Number.isFinite(v)) continue;
-      if (!started) { ctx.moveTo(x(i), y(v)); started = true; } else ctx.lineTo(x(i), y(v));
-    }
-    for (let i = n - 1; i >= 0; i--) {
-      const v = bb.lower[i + offset];
-      if (!Number.isFinite(v)) continue;
-      ctx.lineTo(x(i), y(v));
-    }
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(71, 85, 105, 0.12)';
-    ctx.fill();
-    const line = (series: number[], color: string) => {
+    const line = (values: number[], color: string, widthPx = 1.5) => {
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = widthPx;
       ctx.beginPath();
       let open = false;
       for (let i = 0; i < n; i++) {
-        const v = series[i + offset];
+        const v = values[i + offset];
         if (!Number.isFinite(v)) { open = false; continue; }
-        if (!open) { ctx.moveTo(x(i), y(v)); open = true; } else ctx.lineTo(x(i), y(v));
+        if (!open) { ctx.moveTo(x(i), y(clip(v))); open = true; } else ctx.lineTo(x(i), y(clip(v)));
       }
       ctx.stroke();
     };
+    /** Filled band between two series (Ichimoku cloud / Bollinger), coloured segment by segment. */
+    const band = (upper: number[], lower: number[], colorA: string, colorB: string, fill: (a: number, b: number) => string) => {
+      for (let i = 1; i < n; i++) {
+        const a0 = upper[i - 1 + offset], b0 = lower[i - 1 + offset], a1 = upper[i + offset], b1 = lower[i + offset];
+        if (![a0, b0, a1, b1].every(Number.isFinite)) continue;
+        if (a0 === a1 && b0 === b1) continue;
+        ctx.fillStyle = fill(a1, b1);
+        ctx.beginPath();
+        ctx.moveTo(x(i - 1), y(clip(a0)));
+        ctx.lineTo(x(i), y(clip(a1)));
+        ctx.lineTo(x(i), y(clip(b1)));
+        ctx.lineTo(x(i - 1), y(clip(b0)));
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (colorA) line(upper, colorA, 1);
+      if (colorB) line(lower, colorB, 1);
+    };
+
+    if (overlays.bb) band(bb.upper, bb.lower, '', '', () => 'rgba(71, 85, 105, 0.14)');
+    if (ichi) {
+      band(ichi.senkouA, ichi.senkouB, 'rgba(56, 189, 248, 0.5)', 'rgba(244, 114, 182, 0.5)', (a, b) => (a >= b ? 'rgba(34, 197, 94, 0.10)' : 'rgba(239, 68, 68, 0.10)'));
+      line(ichi.tenkan, TENKAN, 1);
+      line(ichi.kijun, KIJUN, 1);
+    }
+    if (e200) line(e200, EMA200, 1.5);
     line(e20, EMA20);
     line(e50, EMA50);
+    if (Number.isFinite(vwapValue) && vwapValue > 0) dashed(y(clip(vwapValue)), 'rgba(167, 139, 250, 0.9)');
+    if (st) {
+      // Supertrend: drawn in two passes so the colour flips with the direction.
+      for (const dir of [1, -1]) {
+        ctx.strokeStyle = dir === 1 ? 'rgba(34, 197, 94, 0.9)' : 'rgba(239, 68, 68, 0.9)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        let open = false;
+        for (let i = 0; i < n; i++) {
+          const k = i + offset;
+          const v = st.value[k];
+          if (!Number.isFinite(v) || st.direction[k] !== dir) { open = false; continue; }
+          if (!open) { ctx.moveTo(x(i), y(clip(v))); open = true; } else ctx.lineTo(x(i), y(clip(v)));
+        }
+        ctx.stroke();
+      }
+    }
 
     // candles
     for (let i = 0; i < n; i++) {
@@ -165,6 +225,16 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
       const bottom = y(Math.min(c.open, c.close));
       ctx.fillStyle = color;
       ctx.fillRect(cx - cw / 2, top, cw, Math.max(1, bottom - top));
+    }
+    if (sar) {
+      for (let i = 0; i < n; i++) {
+        const v = sar.value[i + offset];
+        if (!Number.isFinite(v)) continue;
+        ctx.fillStyle = sar.trend[i + offset] === 1 ? 'rgba(34, 197, 94, 0.9)' : 'rgba(239, 68, 68, 0.9)';
+        ctx.beginPath();
+        ctx.arc(x(i), y(clip(v)), 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // signal marker
@@ -198,6 +268,80 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
     ctx.textAlign = 'left';
     ctx.fillText(last.toFixed(digits), padL + plotW + 8, ly);
 
+    // sub pane (RSI or MACD)
+    if (paneH) {
+      const top = height + 6;
+      ctx.fillStyle = '#06080B';
+      ctx.fillRect(0, top, width, paneH);
+      const py = (v: number, lo: number, hi: number) => top + 4 + (paneH - 8) - ((v - lo) / (hi - lo)) * (paneH - 8);
+      ctx.strokeStyle = GRID;
+      ctx.beginPath();
+      ctx.moveTo(padL, top + 0.5);
+      ctx.lineTo(padL + plotW, top + 0.5);
+      ctx.stroke();
+      ctx.font = '10px ui-monospace, Menlo, monospace';
+      if (rsiSeries) {
+        for (const lvl of [30, 50, 70]) {
+          ctx.strokeStyle = lvl === 50 ? GRID : 'rgba(148, 163, 184, 0.35)';
+          ctx.setLineDash(lvl === 50 ? [] : [3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(padL, py(lvl, 0, 100) + 0.5);
+          ctx.lineTo(padL + plotW, py(lvl, 0, 100) + 0.5);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#C084FC';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        let open = false;
+        for (let i = 0; i < n; i++) {
+          const v = rsiSeries[i + offset];
+          if (!Number.isFinite(v)) { open = false; continue; }
+          if (!open) { ctx.moveTo(x(i), py(v, 0, 100)); open = true; } else ctx.lineTo(x(i), py(v, 0, 100));
+        }
+        ctx.stroke();
+        ctx.fillStyle = TEXT;
+        ctx.textAlign = 'left';
+        ctx.fillText('RSI 14', padL + 4, top + 9);
+        const lastRsi = rsiSeries[candles.length - 1];
+        if (Number.isFinite(lastRsi)) ctx.fillText(lastRsi.toFixed(1), padL + plotW + 8, py(lastRsi, 0, 100));
+      } else if (macdSeries) {
+        let m = 0;
+        for (let i = 0; i < n; i++) {
+          const h = macdSeries.histogram[i + offset];
+          if (Number.isFinite(h)) m = Math.max(m, Math.abs(h));
+        }
+        m = m || 1;
+        ctx.strokeStyle = GRID;
+        ctx.beginPath();
+        ctx.moveTo(padL, py(0, -m * 1.2, m * 1.2) + 0.5);
+        ctx.lineTo(padL + plotW, py(0, -m * 1.2, m * 1.2) + 0.5);
+        ctx.stroke();
+        const bw = Math.max(1, Math.floor(plotW / n) - 1);
+        for (let i = 0; i < n; i++) {
+          const h = macdSeries.histogram[i + offset];
+          if (!Number.isFinite(h)) continue;
+          const y0 = py(0, -m * 1.2, m * 1.2);
+          const y1 = py(h, -m * 1.2, m * 1.2);
+          ctx.fillStyle = h >= 0 ? 'rgba(34, 197, 94, 0.7)' : 'rgba(239, 68, 68, 0.7)';
+          ctx.fillRect(x(i) - bw / 2, Math.min(y0, y1), bw, Math.max(1, Math.abs(y1 - y0)));
+        }
+        ctx.strokeStyle = EMA20;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        let open = false;
+        for (let i = 0; i < n; i++) {
+          const v = macdSeries.signal[i + offset];
+          if (!Number.isFinite(v)) { open = false; continue; }
+          if (!open) { ctx.moveTo(x(i), py(v, -m * 1.2, m * 1.2)); open = true; } else ctx.lineTo(x(i), py(v, -m * 1.2, m * 1.2));
+        }
+        ctx.stroke();
+        ctx.fillStyle = TEXT;
+        ctx.textAlign = 'left';
+        ctx.fillText('MACD 12·26·9', padL + 4, top + 9);
+      }
+    }
+
     // time labels
     ctx.fillStyle = TEXT;
     ctx.textAlign = 'center';
@@ -216,12 +360,18 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
       ctx.beginPath();
       ctx.moveTo(hx + 0.5, padT);
       ctx.lineTo(hx + 0.5, padT + plotH);
-      ctx.moveTo(padL, hover.y + 0.5);
-      ctx.lineTo(padL + plotW, hover.y + 0.5);
+      if (paneH) {
+        ctx.moveTo(hx + 0.5, height + 6);
+        ctx.lineTo(hx + 0.5, totalH);
+      }
+      if (hover.y <= height) {
+        ctx.moveTo(padL, hover.y + 0.5);
+        ctx.lineTo(padL + plotW, hover.y + 0.5);
+      }
       ctx.stroke();
       ctx.setLineDash([]);
     }
-  }, [candles, signal, supports, resistances, width, height, visibleBars, hover]);
+  }, [candles, signal, supports, resistances, width, height, visibleBars, hover, series, overlays, paneH, totalH]);
 
   const hoverCandle = hover ? candles[candles.length - Math.min(candles.length, visibleBars) + hover.index] : null;
 
@@ -230,7 +380,7 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
       <div ref={wrapRef} className="relative w-full rounded-lg overflow-hidden border border-[#1E2736]">
         <canvas
           ref={canvasRef}
-          style={{ width, height, display: 'block', cursor: 'crosshair' }}
+          style={{ width, height: totalH, display: 'block', cursor: 'crosshair' }}
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const plotW = width - 8 - 78;
@@ -245,7 +395,13 @@ export function CandleChart({ candles, signal, supports = [], resistances = [], 
       <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[11px] font-mono text-[#8B9BB0]">
         <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: EMA20 }} />EMA20</span>
         <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: EMA50 }} />EMA50</span>
-        <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: BAND }} />Bollinger 20·2</span>
+        {overlays.bb && <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: BAND }} />Bollinger 20·2</span>}
+        {overlays.ema200 && <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: EMA200 }} />EMA200</span>}
+        {overlays.ichimoku && <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: TENKAN }} />Tenkan</span>}
+        {overlays.ichimoku && <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: KIJUN }} />Kijun</span>}
+        {overlays.supertrend && <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: UP }} />Supertrend</span>}
+        {overlays.psar && <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: DOWN }} />Parabolic SAR</span>}
+        {overlays.vwap && <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: EMA200 }} />VWAP</span>}
         <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: SUPPORT }} />support / target</span>
         <span><i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: RESISTANCE }} />resistance / stop</span>
         {hoverCandle && (

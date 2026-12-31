@@ -68,7 +68,7 @@ Restart with `cyberdeck`. Everything else works without a key.
 | **Memory Bank** | 20-slot clipboard memory; secrets copied from the vault expire after 60 seconds and are never written to disk |
 | **Media Ripper** | yt-dlp / FFmpeg pipeline builder for Linux and Termux (copy-paste commands) |
 | **Field HUD** | Device telemetry, battery, network, audio spectrum, camera snapshot |
-| **Trade Deck** | MetaTrader 5 and paper trading: candlestick charts, full technical analysis, four strategies, risk-managed orders with mandatory stops, an autonomous agent with daily-loss/drawdown halts, backtesting, trade journal and an AI chart review (Gemini vision) — demo-first, real money locked by default. See [docs/TRADING.md](docs/TRADING.md) |
+| **Trade Deck** | MetaTrader 5 and paper trading: candlestick charts with overlays, full technical and fundamental analysis (incl. economic calendar and news filter), four strategies, risk-managed orders with mandatory stops, partial profits, trailing and time stops, an autonomous agent with daily-loss/drawdown halts, backtesting, trade journal and an AI analyst (Gemini vision) — demo-first, real money locked by default. See [docs/TRADING.md](docs/TRADING.md) |
 | **Blackout Core** | Offline reference archive (Linux, Termux, networking, security) and `.deck` workspace backups |
 
 The interface is available in 13 languages (English, Español, Français, Deutsch, Português, Русский, العربية with RTL, हिन्दी, বাংলা, 中文, 日本語, 한국어, Bahasa Indonesia), and the AI answers in the language you pick.
@@ -91,12 +91,13 @@ Security model: proxied pages run in an **opaque-origin sandbox** (iframe `sandb
 
 Trade Deck connects Cyberdeck to your MetaTrader 5 terminal through an Expert Advisor that ships with the repo (`mql5/CyberdeckBridge.mq5`) — MetaTrader's own, officially supported automation mechanism. On top of it sits a risk-first trading engine:
 
-- **Technical analysis** on every completed candle: EMA, RSI, MACD, ADX, ATR, Bollinger, Stochastic, VWAP, swing support/resistance, daily pivots and candlestick patterns.
+- **Full technical analysis** on every completed candle: EMA 20/50/200, RSI, MACD, Stochastic, Stochastic RSI, Williams %R, CCI, MFI, OBV, ADX, ATR (with percentile and squeeze detection), Bollinger, Donchian, Supertrend, Parabolic SAR, Ichimoku, VWAP, market structure (HH/HL/LH/LL), RSI/MACD divergences, a higher-timeframe trend read, swing support/resistance, daily pivots and 20+ candlestick patterns — with toggleable chart overlays and an RSI/MACD pane.
+- **Fundamentals**: Fear & Greed, funding, open interest, long/short and taker ratios for crypto, plus an economic calendar (MetaTrader's built-in one or Finnhub) with a news blackout that keeps the agent out of high-impact events.
 - **Four strategies** (Confluence, Trend Rider, Range Reversal, Breakout Hunter), each explaining its reasons, stop and targets.
-- **Risk management enforced by the server**: stop-loss on every order, position sizing by risk %, daily-loss and drawdown halts, break-even and trailing stops, cooldown after losses.
+- **Risk management enforced by the server**: stop-loss on every order (blend, ATR, swing or percent stops), position sizing by risk %, daily-loss and drawdown halts, daily profit target, trade limit, volatility filter, break-even and ATR trailing stops with configurable triggers, partial profit taking, time stop, cooldown after losses.
 - **Autonomous agent** you start and stop with one click; it decides once per candle and journals every trade *and* every skipped trade with the reason.
-- **AI chart review** with Gemini's vision model as an advisor or a required second opinion.
-- **Backtesting** with equity curve, win rate, profit factor, expectancy and drawdown; a trade journal with CSV export.
+- **AI analyst** with Gemini's vision model: chart review of the trading and higher timeframe (advisor or required second opinion), a text market brief, and a hold / close / tighten check on open positions.
+- **Backtesting** with equity curve, win rate, profit factor, expectancy and drawdown, selectable stop types; a trade journal with CSV export.
 - **Paper broker** with live public crypto prices for testing without an account. **Real-money accounts stay locked** until you explicitly unlock them for a session.
 
 No strategy wins every trade — the module is built to keep losses small and measurable. Setup guide and honest limits: [docs/TRADING.md](docs/TRADING.md).

@@ -1,7 +1,7 @@
 {
   "name": "cyberdeck",
   "productName": "Cyberdeck",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Modular portable terminal workspace: multi-account container browsing (GhostShell), encrypted AES-256 vault, 2FA authenticator, clipboard memory bank, DNS/header auditing, media pipeline builder and AI co-pilot. Runs on Linux and Android (Termux).",
   "license": "MIT",
   "private": true,

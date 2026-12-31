@@ -7,9 +7,10 @@
 // trivially splittable one; the data-heavy direction is produced with a tiny JSON writer in the EA.
 import * as net from 'net';
 import { randomUUID } from 'crypto';
+import { normalizeCalendar } from './fundamentals.js';
 import type { AccountInfo, Candle, OrderResult, Position, Side, SymbolInfo, Tick, Timeframe } from './types.js';
 
-export type Mt5Method = 'account' | 'symbols' | 'symbol' | 'rates' | 'tick' | 'positions' | 'orders' | 'order' | 'close' | 'modify' | 'closeall';
+export type Mt5Method = 'account' | 'symbols' | 'symbol' | 'rates' | 'tick' | 'positions' | 'orders' | 'order' | 'close' | 'modify' | 'closeall' | 'calendar';
 
 export interface BridgeStatus {
   listening: boolean;
@@ -93,6 +94,8 @@ export function toSymbolInfo(raw: Record<string, unknown>): SymbolInfo {
     volumeStep: num(raw.volumeStep) || 0.01,
     stopsLevelPoints: num(raw.stopsLevelPoints),
     spreadPoints: num(raw.spreadPoints),
+    ...(typeof raw.swapLong === 'number' ? { swapLong: raw.swapLong } : {}),
+    ...(typeof raw.swapShort === 'number' ? { swapShort: raw.swapShort } : {}),
   };
 }
 
@@ -386,7 +389,7 @@ export class Mt5Bridge {
     return Array.isArray(r.orders) ? (r.orders as Record<string, unknown>[]) : [];
   }
 
-  async marketOrder(p: { symbol: string; side: Side; lots: number; sl: number; tp: number; magic: number; comment: string }): Promise<OrderResult> {
+  async marketOrder(p: { symbol: string; side: Side; lots: number; sl: number; tp: number; magic: number; comment: string; deviation?: number }): Promise<OrderResult> {
     const r = await this.call<Record<string, unknown>>('order', {
       symbol: p.symbol,
       side: p.side,
@@ -395,16 +398,23 @@ export class Mt5Bridge {
       tp: p.tp,
       magic: p.magic,
       comment: p.comment.slice(0, 24).replace(/[^A-Za-z0-9 _-]/g, ''),
+      deviation: p.deviation && p.deviation > 0 ? Math.min(500, Math.round(p.deviation)) : undefined,
     });
     return toOrderResult(r);
   }
 
-  async close(ticket: number): Promise<OrderResult> {
-    return toOrderResult(await this.call<Record<string, unknown>>('close', { ticket }));
+  async close(ticket: number, lots?: number): Promise<OrderResult> {
+    return toOrderResult(await this.call<Record<string, unknown>>('close', { ticket, lots: lots && lots > 0 ? lots : undefined }));
   }
 
   async modify(ticket: number, sl: number, tp: number): Promise<OrderResult> {
     return toOrderResult(await this.call<Record<string, unknown>>('modify', { ticket, sl, tp }));
+  }
+
+  /** MetaTrader's built-in economic calendar for the given currencies. */
+  async calendar(currencies: string[], hoursAhead = 72, hoursBack = 24): Promise<Array<{ time: number; currency: string; name: string; importance: 'high' | 'medium' | 'low'; actual?: number; forecast?: number; previous?: number; country?: string }>> {
+    const r = await this.call<{ events?: unknown }>('calendar', { currencies: currencies.join(','), ahead: hoursAhead, back: hoursBack }, 20_000);
+    return normalizeCalendar(r?.events);
   }
 
   async closeAll(magic: number): Promise<{ closed: number; failed: number }> {

@@ -1,7 +1,8 @@
 import type { Express, Request, Response } from 'express';
 import type { TradingEngine } from './engine.js';
-import type { BrokerMode, Side, StrategyId, Timeframe } from './types.js';
+import type { AgentConfig, BrokerMode, Side, StrategyId, Timeframe } from './types.js';
 import { TIMEFRAMES } from './types.js';
+import { setLanguage } from './language.js';
 
 type AsyncHandler = (req: Request, res: Response) => Promise<void>;
 const h =
@@ -19,8 +20,14 @@ const brokerOf = (v: unknown): BrokerMode => (v === 'mt5' ? 'mt5' : 'paper');
 const symbolOf = (v: unknown): string => String(v ?? '').trim().toUpperCase().slice(0, 20);
 const tfOf = (v: unknown): Timeframe => (TIMEFRAMES.includes(v as Timeframe) ? (v as Timeframe) : '1h');
 
+
 /** All Trade Deck endpoints (mounted under /api/trading, behind the app's auth + rate limiter). */
 export function mountTrading(app: Express, engine: TradingEngine): void {
+  // Every request may carry the UI language so AI texts match it.
+  app.use('/api/trading', (req: Request, _res: Response, next: () => void) => {
+    setLanguage((req.query.language as string) ?? (req.body?.language as string) ?? null);
+    next();
+  });
   app.get(
     '/api/trading/status',
     h(async (_req, res) => {
@@ -128,7 +135,31 @@ export function mountTrading(app: Express, engine: TradingEngine): void {
     '/api/trading/backtest',
     h(async (req, res) => {
       const strategy = ['confluence', 'trend', 'mean-reversion', 'breakout'].includes(String(req.body?.strategy)) ? (req.body.strategy as StrategyId) : engine.state.config.strategy;
-      res.json(await engine.backtest({ broker: brokerOf(req.body?.broker), symbol: symbolOf(req.body?.symbol), timeframe: tfOf(req.body?.timeframe), strategy, candles: Number(req.body?.candles) || undefined, costBps: Number(req.body?.costBps) || undefined }));
+      const stopType = ['blend', 'atr', 'swing', 'percent'].includes(String(req.body?.stopType)) ? (req.body.stopType as AgentConfig['stopType']) : undefined;
+      res.json(await engine.backtest({ broker: brokerOf(req.body?.broker), symbol: symbolOf(req.body?.symbol), timeframe: tfOf(req.body?.timeframe), strategy, candles: Number(req.body?.candles) || undefined, costBps: Number(req.body?.costBps) || undefined, stopType, stopPct: stopType === 'percent' ? Number(req.body?.stopPct) || undefined : undefined }));
+    })
+  );
+
+  app.get(
+    '/api/trading/fundamentals',
+    h(async (req, res) => {
+      const symbol = symbolOf(req.query.symbol);
+      if (!symbol) throw new Error('symbol is required');
+      res.json(await engine.fundamentals(symbol));
+    })
+  );
+
+  app.post(
+    '/api/trading/brief',
+    h(async (req, res) => {
+      res.json(await engine.marketBrief(brokerOf(req.body?.broker), symbolOf(req.body?.symbol), tfOf(req.body?.timeframe)));
+    })
+  );
+
+  app.post(
+    '/api/trading/position-review',
+    h(async (req, res) => {
+      res.json(await engine.positionReview(brokerOf(req.body?.broker), Number(req.body?.ticket)));
     })
   );
 
